@@ -186,9 +186,11 @@ const Pixel = (() => {
     return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((v) => ch(v).toString(16).padStart(2, '0')).join('');
   };
   const cache = new Map();
-  function imageFor(name) {
-    if (cache.has(name)) return cache.get(name);
-    const rows = SPRITES[name];
+  function imageFor(name, remap = {}) {
+    const ck = name + JSON.stringify(remap);
+    if (cache.has(ck)) return cache.get(ck);
+    if (name.startsWith('custom:')) { const cv = customImage(name.slice(7)); cache.set(ck, cv); return cv; }
+    const rows = SPRITES[name] || SPRITES.knight;
     const h = rows.length, w = rows[0].length;
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     const x = cv.getContext('2d');
@@ -196,19 +198,50 @@ const Pixel = (() => {
     const edge = (c) => c === '.' || c === 'K';
     for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
       const c = at(i, j); if (c === '.') continue;
-      let col = PAL[c] || '#ff00ff';
-      if (c !== 'K' && c !== 'W' && c !== 'o') {
+      const cc = remap[c] || c;
+      let col = PAL[cc] || '#ff00ff';
+      if (cc !== 'K' && cc !== 'W' && cc !== 'o') {
         if (edge(at(i, j + 1)) || edge(at(i + 1, j))) col = shade(col, -0.28);
         else if (edge(at(i, j - 1)) && edge(at(i - 1, j))) col = shade(col, 0.25);
       }
       x.fillStyle = col; x.fillRect(i, j, 1, 1);
     }
-    cache.set(name, cv); return cv;
+    cache.set(ck, cv); return cv;
+  }
+
+  // ---------- custom characters: stored ONLY in this browser (localStorage), never uploaded ----------
+  const CUSTOM_KEY = 'ps-custom';
+  function customs() { try { return JSON.parse(localStorage.getItem(CUSTOM_KEY) || '[]'); } catch { return []; } }
+  function saveCustoms(list) { try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(list)); return true; } catch { return false; } }
+  function customImage(id) {
+    const c = customs().find((k) => k.id === id);
+    const cv = document.createElement('canvas');
+    if (!c) { cv.width = cv.height = 16; return cv; }
+    cv.width = c.w; cv.height = c.h;
+    const x = cv.getContext('2d');
+    for (let j = 0; j < c.h; j++) for (let i = 0; i < c.w; i++) {
+      const ch = c.px[j * c.w + i]; if (ch === '.') continue;
+      x.fillStyle = c.pal[parseInt(ch, 36)]; x.fillRect(i, j, 1, 1);
+    }
+    return cv;
+  }
+  function deleteCustom(id) { saveCustoms(customs().filter((k) => k.id !== id)); for (const k of cache.keys()) if (k.startsWith('custom:' + id)) cache.delete(k); }
+
+  // ---------- skins ----------
+  let skinList = [];
+  const setSkins = (list) => { skinList = list || []; };
+  const equippedId = (hero) => { try { return localStorage.getItem('ps-skin-' + hero) || hero + ':classic'; } catch { return hero + ':classic'; } };
+  const equip = (hero, id) => { try { localStorage.setItem('ps-skin-' + hero, id); } catch {} };
+  /** The sprite for a hero key (built-in hero with its equipped skin, or a custom character). */
+  function heroSprite(heroKey, scale = 6, skinId) {
+    if (heroKey.startsWith('custom:')) return sprite(heroKey, Math.max(2, Math.round(scale * 16 / 24)));
+    const skin = skinList.find((k) => k.id === (skinId || equippedId(heroKey)));
+    return sprite(heroKey, scale, skin?.remap || {});
   }
 
   /** A crisp, scaled canvas of a sprite. */
-  function sprite(name, scale = 5) {
-    const img = imageFor(name);
+  function sprite(name, scale = 5, remap) {
+    const img = imageFor(name, remap);
     const cv = document.createElement('canvas');
     cv.width = img.width * scale; cv.height = img.height * scale;
     cv.className = 'px-sprite';
@@ -341,5 +374,12 @@ const Pixel = (() => {
   const on = () => enabled;
   const setOn = (v) => { enabled = !!v; try { localStorage.setItem('ps-pixel', v ? '1' : '0'); } catch {} };
 
-  return { sprite, bossSprite, on, setOn, background, encounter, music, SPRITES, PAL };
+  /** Unscaled image of a hero (with its equipped skin) for the dungeon renderer. */
+  function heroImage(heroKey) {
+    if (heroKey.startsWith('custom:')) return imageFor(heroKey);
+    const skin = skinList.find((k) => k.id === equippedId(heroKey));
+    return imageFor(SPRITES[heroKey] ? heroKey : 'knight', skin?.remap || {});
+  }
+
+  return { heroImage, sprite, heroSprite, bossSprite, on, setOn, background, encounter, music, setSkins, equip, equippedId, customs, saveCustoms, deleteCustom, imageFor, SPRITES, PAL };
 })();

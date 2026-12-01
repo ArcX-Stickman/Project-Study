@@ -54,12 +54,14 @@
     hud.innerHTML = `
       <a href="#/" class="logo">📚 <span>Project Study</span></a>
       <div class="hud-right">
+        <a class="hud-gems" href="#/armory" title="Gems — spend them in the Armory">💎 ${me.gems ?? 0}</a>
         <div class="hud-streak" title="Daily streak">🔥 ${me.streak}</div>
         <div class="hud-xp" title="${me.xp} XP total">
           <div class="lvl">${lvl}</div>
           <div class="xpbar"><div style="width:${pct}%"></div></div>
           <small>${me.xp - lo}/${hi - lo}</small>
         </div>
+        <a class="icon-btn" href="#/settings" title="Settings & AI setup">⚙️</a>
         <button class="icon-btn" id="mute" title="Sound">${Sound.isMuted() ? '🔇' : '🔊'}</button>
         <button class="icon-btn" id="logout" title="Log out">⎋</button>
       </div>`;
@@ -106,7 +108,7 @@
     return `
       <div class="card upload-card">
         <h2>⬆️ Add class material</h2>
-        <p class="muted">Upload a test, review sheet, or notes (PDF). ${aiOn ? 'AI builds lessons + practice from it.' : '<b>No AI key set:</b> "Build my unit" creates a sample unit. Use the free chatbot option to build a unit from your real material.'}</p>
+        <p class="muted">Upload a test, review sheet, or notes (PDF). ${aiOn ? 'AI builds lessons + practice from it.' : '<b>AI is off:</b> "Build my unit" creates a sample unit. <a href="#/settings">Turn on free AI in ⚙️ Settings</a>, or use the free chatbot option below.'}</p>
         <label class="dropzone" id="drop">
           <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain" hidden>
           <div class="dz-icon">📄</div>
@@ -216,6 +218,7 @@
         <div class="course-head" style="--c:${esc(course.color)}">
           <span class="ch-emoji">${esc(course.emoji)}</span>
           <h1>${esc(course.name)}</h1>
+          ${(() => { const r = rankFor(units.reduce((t, u) => t + (u.stars || 0), 0)); return `<span class="rank-badge" title="${r.next ? `${r.toNext} more ★ to ${r.next}` : 'Top rank!'}">${r.icon} ${r.name}</span>`; })()}
           <button class="icon-btn" id="rename" title="Rename">✏️</button>
           <button class="icon-btn" id="delCourse" title="Delete class">🗑️</button>
         </div>
@@ -238,6 +241,14 @@
     $('#delCourse').onclick = async () => { if (confirm(`Delete "${course.name}" and all its units?`)) { await api(`/courses/${id}`, { method: 'DELETE' }); location.hash = '#/'; } };
     app.querySelectorAll('[data-retry]').forEach((b) => b.onclick = () => retryUnit(b.dataset.retry));
     app.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this unit?')) { await api(`/units/${b.dataset.del}`, { method: 'DELETE' }); renderCourse(id); } });
+  }
+
+  // Class rank grows with the stars you earn in that class.
+  const RANKS = [[0, '🌱', 'Novice'], [6, '📗', 'Apprentice'], [15, '⚔️', 'Adept'], [30, '🔮', 'Expert'], [50, '👑', 'Master'], [80, '🌟', 'Grandmaster']];
+  function rankFor(stars) {
+    let i = 0; while (i + 1 < RANKS.length && stars >= RANKS[i + 1][0]) i++;
+    const nxt = RANKS[i + 1];
+    return { icon: RANKS[i][1], name: RANKS[i][2], next: nxt?.[2], toNext: nxt ? nxt[0] - stars : 0 };
   }
 
   // ---------- building (generation progress) ----------
@@ -283,12 +294,124 @@
     catch (e) { Sound.wrong(); toast(e.message, 'bad'); }
   }
 
+  // ---------- Armory: skins (bought with gems or earned in trials) + your own characters ----------
+  let catalog = null;
+  async function loadCatalog() { catalog = await api('/catalog'); Pixel.setSkins(catalog.skins); return catalog; }
+
+  async function renderArmory() {
+    await loadCatalog();
+    const owned = new Set(me.owned || []);
+    const heroes = Battle.HEROES;
+    const has = (k) => k.price === 0 || owned.has(k.id);
+    app.innerHTML = `
+      <div class="page">
+        <a href="#/" class="back">← Home</a>
+        <div class="armory-head"><h1>🛡️ Armory</h1><div class="gem-bank">💎 ${me.gems}</div></div>
+        <p class="muted">Earn gems by answering correctly and finishing lessons. Trial skins unlock by passing Mastery Trials (passed: ${catalog.trialsPassed}). Skins show in Pixel battle and the Dungeon.</p>
+        ${Object.entries(heroes).map(([hk, h]) => `
+          <div class="card">
+            <h2>${esc(h.name)} <small class="muted">· ${esc(h.blurb)}</small></h2>
+            <div class="skin-grid">
+              ${catalog.skins.filter((k) => k.hero === hk).map((k) => {
+                const isOn = Pixel.equippedId(hk) === k.id;
+                const btn = isOn ? '<span class="tag equipped">Equipped</span>'
+                  : has(k) ? `<button class="btn btn-primary btn-sm" data-equip="${k.id}">Equip</button>`
+                  : k.trials ? `<button class="btn btn-ghost btn-sm" data-buy="${k.id}" ${catalog.trialsPassed < k.trials ? 'disabled' : ''}>🏆 ${catalog.trialsPassed >= k.trials ? 'Claim' : `Pass ${k.trials} trial${k.trials > 1 ? 's' : ''}`}</button>`
+                  : `<button class="btn btn-ghost btn-sm" data-buy="${k.id}" ${me.gems < k.price ? 'disabled' : ''}>💎 ${k.price}</button>`;
+                return `<div class="skin-card ${isOn ? 'on' : ''} ${has(k) ? '' : 'locked'}"><div class="skin-art" data-hero="${hk}" data-skin="${k.id}"></div><b>${esc(k.name)}</b>${btn}</div>`;
+              }).join('')}
+            </div>
+          </div>`).join('')}
+        <div class="card">
+          <h2>⭐ Your characters</h2>
+          <p class="muted">Turn any picture into pixel art and fight as it. The picture and the character are saved <b>only in this browser</b>. Nothing is uploaded, so clearing your browser data deletes them.</p>
+          <div class="skin-grid">
+            ${Pixel.customs().map((c) => `<div class="skin-card"><div class="skin-art" data-custom="${esc(c.id)}"></div><b>${esc(c.name)}</b><small class="muted">fights like a ${esc(heroes[c.cls]?.name || 'Knight')}</small>
+              <div class="row tight"><button class="btn btn-primary btn-sm" data-use="${esc(c.id)}">Use</button><button class="btn btn-ghost btn-sm" data-delcustom="${esc(c.id)}">🗑️</button></div></div>`).join('')}
+            <button class="skin-card add-card" id="newChar"><span>＋</span><b>Create a character</b><small class="muted">from any image</small></button>
+          </div>
+        </div>
+      </div>`;
+    app.querySelectorAll('[data-skin]').forEach((el) => el.appendChild(Pixel.heroSprite(el.dataset.hero, 6, el.dataset.skin)));
+    app.querySelectorAll('[data-custom]').forEach((el) => el.appendChild(Pixel.heroSprite('custom:' + el.dataset.custom, 6)));
+    app.querySelectorAll('[data-equip]').forEach((b) => b.onclick = () => { const id = b.dataset.equip; Pixel.equip(id.split(':')[0], id); try { localStorage.setItem('ps-hero', id.split(':')[0]); } catch {} Sound.select(); renderArmory(); });
+    app.querySelectorAll('[data-buy]').forEach((b) => b.onclick = async () => {
+      try { const r = await api('/shop/buy', { body: { id: b.dataset.buy } }); updateUser(r.user); Pixel.equip(b.dataset.buy.split(':')[0], b.dataset.buy); Sound.levelUp(); burst(); toast('✨ Unlocked and equipped!'); renderArmory(); }
+      catch (e) { Sound.wrong(); toast(e.message, 'bad'); }
+    });
+    app.querySelectorAll('[data-use]').forEach((b) => b.onclick = () => { try { localStorage.setItem('ps-hero', 'custom:' + b.dataset.use); } catch {} Sound.select(); toast('⭐ This character is now your hero.'); });
+    app.querySelectorAll('[data-delcustom]').forEach((b) => b.onclick = () => { if (confirm('Delete this character from this browser?')) { Pixel.deleteCustom(b.dataset.delcustom); renderArmory(); } });
+    $('#newChar').onclick = () => Creator.open(() => renderArmory());
+  }
+
+  // ---------- settings: AI setup without editing files ----------
+  async function renderSettings() {
+    const st = await api('/settings');
+    const on = st.provider !== 'none';
+    app.innerHTML = `
+      <div class="page narrow">
+        <a href="#/" class="back">← Home</a>
+        <h1>⚙️ Settings</h1>
+        <div class="card ai-status ${on ? 'on' : 'off'}">
+          <div class="ai-dot"></div>
+          <div><b>${on ? 'AI is on' : 'AI is off'}</b><br><span class="muted small">${on ? esc(st.model || '') : 'Uploads make a sample unit. You can still build real units for free with the chatbot import on the home page.'}</span></div>
+        </div>
+        ${st.canEdit ? `
+        <div class="card">
+          <h2>🆓 Free AI: Google Gemini</h2>
+          <ol class="setup-steps">
+            <li>Open <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a> and sign in.</li>
+            <li>Click <b>Create API key</b>, then copy it (starts with <code>AIza</code>). Don't turn on billing — that keeps it free.</li>
+            <li>Paste it here and click <b>Test &amp; save</b>.</li>
+          </ol>
+          <div class="row"><input class="grow" id="gemKey" type="password" autocomplete="off" placeholder="${st.gemini ? 'Saved: ' + esc(st.gemini) + ' (paste to replace)' : 'Paste your Gemini key'}"><button class="btn btn-primary" id="gemSave">Test &amp; save</button></div>
+          ${st.gemini && !st.fromEnv.gemini ? '<button class="btn btn-ghost btn-sm" id="gemClear">Remove saved key</button>' : ''}
+          ${st.fromEnv.gemini ? '<p class="muted small">A key from your <code>.env</code> file is in use. A key saved here takes priority.</p>' : ''}
+          <div class="form-error" id="gemMsg"></div>
+        </div>
+        <details class="card">
+          <summary><b>💳 Paid option: Claude (best quality)</b></summary>
+          <p class="muted small">Needs credits from <a href="https://console.anthropic.com" target="_blank" rel="noopener noreferrer">console.anthropic.com</a>. Used instead of Gemini when set.</p>
+          <div class="row"><input class="grow" id="claudeKey" type="password" autocomplete="off" placeholder="${st.anthropic ? 'Saved: ' + esc(st.anthropic) : 'Paste a Claude API key'}"><button class="btn btn-primary" id="claudeSave">Test &amp; save</button></div>
+          ${st.anthropic && !st.fromEnv.anthropic ? '<button class="btn btn-ghost btn-sm" id="claudeClear">Remove saved key</button>' : ''}
+          <div class="form-error" id="claudeMsg"></div>
+        </details>
+        <div class="card">
+          <h3>Which AI to use</h3>
+          <select id="provSel">
+            ${[['auto', 'Automatic (Claude if set, otherwise Gemini)'], ['gemini', 'Gemini (free)'], ['anthropic', 'Claude (paid)'], ['none', 'Off (sample units + chatbot import only)']]
+              .map(([v, l]) => `<option value="${v}" ${st.chosen === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select>
+        </div>
+        <p class="muted small">🔒 Keys are stored only on this server and are never sent to your browser or to other users. Only the first account on this server can change them.</p>`
+        : '<div class="card"><p>Only the person who runs this app (the first account created) can change AI settings.</p></div>'}
+      </div>`;
+    if (!st.canEdit) return;
+    const save = async (which, inputSel, msgSel) => {
+      const key = $(inputSel).value.trim(), msg = $(msgSel);
+      if (!key) { msg.textContent = 'Paste a key first.'; Sound.wrong(); return; }
+      msg.className = 'form-error'; msg.textContent = 'Testing…';
+      try {
+        await api('/settings/test', { body: { which, key } });
+        await api('/settings', { body: which === 'gemini' ? { geminiKey: key } : { anthropicKey: key } });
+        Sound.complete(); toast('✅ Key works and is saved. AI is on!'); aiOn = true; renderSettings();
+      } catch (e) { Sound.wrong(); msg.textContent = e.message; }
+    };
+    $('#gemSave').onclick = () => save('gemini', '#gemKey', '#gemMsg');
+    $('#claudeSave').onclick = () => save('anthropic', '#claudeKey', '#claudeMsg');
+    if ($('#gemClear')) $('#gemClear').onclick = async () => { await api('/settings', { body: { clear: 'gemini' } }); renderSettings(); };
+    if ($('#claudeClear')) $('#claudeClear').onclick = async () => { await api('/settings', { body: { clear: 'anthropic' } }); renderSettings(); };
+    $('#provSel').onchange = async (e) => { const r = await api('/settings', { body: { provider: e.target.value } }); aiOn = r.provider !== 'none'; Sound.select(); renderSettings(); };
+  }
+
   // ---------- unit (lesson map) ----------
   async function renderUnit(id) {
-    const { unit, results, course } = await api(`/units/${id}`);
+    const { unit, results, course, trialBest } = await api(`/units/${id}`);
     const lessons = unit.data.lessons;
     const starsOf = (i) => results.find((r) => r.lesson_idx === i)?.stars || 0;
     const firstOpen = lessons.findIndex((_, i) => !starsOf(i));
+    const unlocked = (i) => i === 0 || starsOf(i - 1) > 0; // finish a lesson to unlock the next one
+    const trialOpen = lessons.every((_, i) => starsOf(i) > 0);
     app.innerHTML = `
       <div class="page">
         <a href="#/course/${course.id}" class="back">← ${esc(course.emoji)} ${esc(course.name)}</a>
@@ -297,6 +420,7 @@
         <div class="path">
           ${lessons.map((l, i) => {
             const s = starsOf(i);
+            if (!unlocked(i)) return `<div class="node locked" data-locked="1" style="--off:${[0, 60, 0, -60][i % 4]}px"><div class="node-btn">🔒</div><div class="node-stars"></div><div class="node-title">${esc(l.title)}</div></div>`;
             return `<a class="node ${s ? 'done' : ''} ${i === firstOpen ? 'current' : ''}" href="#/lesson/${id}/${i}" style="--off:${[0, 60, 0, -60][i % 4]}px">
               <div class="node-btn">${esc(l.emoji || '⭐')}</div>
               <div class="node-stars">${[0, 1, 2].map((k) => `<span class="${k < s ? 'on' : ''}">★</span>`).join('')}</div>
@@ -304,39 +428,73 @@
             </a>`;
           }).join('<div class="path-line"></div>')}
           <div class="path-line"></div>
-          <div class="node trophy ${lessons.every((_, i) => starsOf(i) === 3) ? 'done' : ''}"><div class="node-btn">🏆</div><div class="node-title">Unit mastery</div></div>
+          <button class="node trophy ${trialBest > 0 ? 'done' : ''} ${trialOpen ? 'open' : ''}" id="trialNode">
+            <div class="node-btn">${trialOpen ? '🏆' : '🔒'}</div>
+            <div class="node-title">Mastery Trial</div>
+            <div class="muted small">${trialBest > 0 ? `Passed · best ${Math.round(trialBest * 100)}%` : trialOpen ? 'Mixed questions · 3 lives · no hints' : 'Get ★ on every lesson to unlock'}</div>
+          </button>
         </div>
       </div>`;
     $('#renameUnit').onclick = async () => { const n = prompt('Rename unit', unit.title); if (n) { await api(`/units/${id}`, { method: 'PATCH', body: { title: n } }); $('#uTitle').textContent = n; } };
+    app.querySelectorAll('[data-locked]').forEach((n) => n.onclick = () => { Sound.wrong(); n.classList.remove('shake'); void n.offsetWidth; n.classList.add('shake'); toast('🔒 Finish the lesson before this one to unlock it.'); });
+    $('#trialNode').onclick = () => {
+      if (!trialOpen) { Sound.wrong(); toast('🔒 Get at least one star on every lesson to unlock the Mastery Trial.'); return; }
+      Sound.whoosh(); startTrial({ unitId: id, unit, idx: 0, lesson: lessons[0] });
+    };
   }
 
   // ---------- lesson: learn phase ----------
   async function renderLesson(unitId, idx) {
-    const { unit } = await api(`/units/${unitId}`);
+    const { unit, results } = await api(`/units/${unitId}`);
     const lesson = unit.data.lessons[idx];
+    if (idx > 0 && !(results.find((r) => r.lesson_idx === idx - 1)?.stars > 0)) { toast('🔒 Finish the previous lesson first.'); location.hash = `#/unit/${unitId}`; return; }
     if (!lesson) { location.hash = `#/unit/${unitId}`; return; }
     const ctx = { unitId, idx, unit, lesson };
     app.innerHTML = `
       <div class="page narrow">
         <a href="#/unit/${unitId}" class="back">← ${esc(unit.title)}</a>
         <div class="lesson-head"><span class="lh-emoji bounce">${esc(lesson.emoji)}</span><h1>${esc(lesson.title)}</h1></div>
-        <div class="card learn prose">${Render.md(lesson.explanation)}</div>
-        <div id="lessonVisual"></div>
-        ${lesson.key_points?.length ? `<div class="card keypoints"><h3>🔑 Key points</h3><ul>${lesson.key_points.map((k) => `<li>${Render.inline(k)}</li>`).join('')}</ul></div>` : ''}
-        <div class="card worked">
+        <div class="learn-progress"><div class="lp-bar"><div id="lpFill"></div></div><button class="btn btn-ghost btn-sm" id="skipLearn">Skip to practice ⤵</button></div>
+        <section class="lsec" data-s="0">
+          <div class="card learn prose">${Render.md(lesson.explanation)}</div>
+          <div id="lessonVisual"></div>
+        </section>
+        <section class="lsec" data-s="1"><div class="card worked">
           <h3>🧪 Worked example</h3>
           <div class="prose">${Render.md(lesson.worked_example.problem)}</div>
           <p class="muted small">Try to predict each step before revealing it.</p>
           <div id="workedSteps"></div>
           <div class="worked-answer hidden" id="workedAns">✅ Answer: ${Render.inline(lesson.worked_example.answer)}</div>
-        </div>
+        </div></section>
+        ${lesson.key_points?.length ? `<section class="lsec" data-s="2"><div class="card keypoints">
+          <h3>🧠 Recall check</h3><p class="muted small">Before flipping, try to say each key idea in your own words. Recalling beats re-reading.</p>
+          <div class="recall-grid">${lesson.key_points.map((k, i) => `<button class="recall" data-i="${i}"><span class="r-front">🔑 Key idea ${i + 1}<small>tap to check yourself</small></span><span class="r-back">${Render.inline(k)}</span></button>`).join('')}</div>
+        </div></section>` : ''}
+        <section class="lsec" data-s="3">
         ${tutorBox()}
         <div class="sticky-cta mode-pick">
           <button class="btn btn-primary btn-lg pulse" id="startBattle">⚔️ Boss Battle <small>${lesson.questions.length} questions</small></button>
+          <button class="btn btn-primary" id="startDungeon">🗝️ Dungeon</button>
           <button class="btn btn-ghost" id="startPractice">📝 Classic practice</button>
           <label class="beta-toggle"><input type="checkbox" id="pxToggle" ${Pixel.on() ? 'checked' : ''}> 👾 Pixel battle <span class="beta">BETA</span></label>
-        </div>
+        </div></section>
+        <div class="continue-wrap"><button class="btn btn-primary btn-lg" id="continueLearn">Continue ▼</button></div>
       </div>`;
+    // Reveal the lesson one section at a time (returning students see everything at once).
+    const secs = [...app.querySelectorAll('.lsec')];
+    let shown = results.find((r) => r.lesson_idx === idx) ? secs.length : 1;
+    const showUpTo = (n, scroll) => {
+      shown = Math.min(n, secs.length);
+      secs.forEach((sec, i) => { const was = sec.classList.contains('shown'); sec.classList.toggle('shown', i < shown); if (!was && i < shown && scroll) sec.classList.add('pop-in'); });
+      $('#lpFill').style.width = `${shown / secs.length * 100}%`;
+      $('.continue-wrap').classList.toggle('hidden', shown >= secs.length);
+      $('#skipLearn').classList.toggle('hidden', shown >= secs.length);
+      if (scroll) secs[shown - 1].scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+    showUpTo(shown, false);
+    $('#continueLearn').onclick = () => { Sound.select(); showUpTo(shown + 1, true); if (shown >= secs.length) { Sound.complete(); toast('📖 Lesson read. Time to prove it!'); } };
+    $('#skipLearn').onclick = () => { Sound.click(); showUpTo(secs.length, true); };
+    app.querySelectorAll('.recall').forEach((b) => b.onclick = () => { b.classList.toggle('flipped'); Sound.whoosh(); });
     Visuals.render($('#lessonVisual'), lesson.visual);
     Visuals.render($('#workedSteps'), { type: 'steps', title: '', caption: '', steps: lesson.worked_example.steps });
     const obs = new MutationObserver(() => { if ($('#workedSteps .step-controls button[disabled]')) { $('#workedAns').classList.remove('hidden'); $('#workedAns').classList.add('pop-in'); obs.disconnect(); } });
@@ -344,6 +502,7 @@
     wireTutor(ctx, () => null);
     $('#startPractice').onclick = () => { Sound.whoosh(); startPractice(ctx, 'classic'); };
     $('#startBattle').onclick = () => { Sound.whoosh(); startPractice(ctx, 'battle'); };
+    $('#startDungeon').onclick = async () => { if (!Battle.getHero()) await Battle.pickHero(); Sound.encounter(); renderDungeon(ctx); };
     $('#pxToggle').onchange = (e) => { Pixel.setOn(e.target.checked); Sound.select(); toast(e.target.checked ? '👾 Pixel battle on (beta). Start a Boss Battle!' : 'Pixel battle off'); };
   }
 
@@ -391,9 +550,44 @@
     renderQuestion(ctx, state);
   }
 
+  // ---------- Dungeon mode ----------
+  function renderDungeon(ctx) {
+    app.innerHTML = `<div class="page narrow"><div class="practice-top"><button class="icon-btn" id="quit" title="Leave">✕</button><b>🗝️ ${esc(ctx.lesson.title)}</b><span></span></div><div id="dgHost"></div></div>`;
+    window.scrollTo(0, 0);
+    $('#quit').onclick = () => { if (confirm('Leave the dungeon? Progress in this run is lost.')) { Dungeon.stop(); location.hash = `#/unit/${ctx.unitId}`; } };
+    Dungeon.start({
+      ctx, container: $('#dgHost'), api, toast, updateUser,
+      boss: Battle.bossFor(ctx.lesson, ctx.unit.subject || ctx.unit.data.subject, ctx.idx),
+      onComplete: ({ acc, stars, gems, faints }) => {
+        const hasNext = ctx.idx + 1 < ctx.unit.data.lessons.length;
+        burst({ particleCount: 160, spread: 110 });
+        const box = document.createElement('div');
+        box.className = 'card results pop-in';
+        box.innerHTML = `<h1>🗝️ Dungeon cleared!</h1>
+          <div class="big-stars">${[0, 1, 2].map((i) => `<span class="star ${i < stars ? 'on' : ''}">★</span>`).join('')}</div>
+          <div class="stats"><div><b>${Math.round(acc * 100)}%</b><small>first-try puzzles</small></div><div><b>💎 ${gems}</b><small>gems earned</small></div><div><b>💫 ${faints}</b><small>faints</small></div></div>
+          <div class="row"><button class="btn btn-ghost" id="dgAgain">↻ Replay</button><a class="btn btn-ghost" href="#/unit/${ctx.unitId}">Map</a>${hasNext ? `<a class="btn btn-primary" href="#/lesson/${ctx.unitId}/${ctx.idx + 1}">Next lesson ▶</a>` : ''}</div>`;
+        $('#dgHost .dg-panel').prepend(box);
+        box.scrollIntoView({ behavior: 'smooth' });
+        box.querySelector('#dgAgain').onclick = () => renderDungeon(ctx);
+      },
+    });
+  }
+
+  /** Mastery Trial: 2 random questions from every lesson, mixed. 3 lives, no hints. */
+  function startTrial(ctx) {
+    const lessons = ctx.unit.data.lessons;
+    const pick = lessons.flatMap((l, li) => l.questions.map((q, qi) => ({ q, qIdx: qi, lessonIdx: li })).sort(() => Math.random() - 0.5).slice(0, 2));
+    const queue = pick.sort(() => Math.random() - 0.5).slice(0, 12).map((it) => ({ ...it, attempts: 0, original: true }));
+    const state = { queue, pos: 0, combo: 0, bestCombo: 0, firstTry: 0, total: queue.length, xp: 0, gems: 0, missed: [], similarAsked: new Set(), battle: null, trial: { lives: 3, max: 3 } };
+    renderQuestion(ctx, state);
+  }
+  const hearts = (t) => '❤️'.repeat(Math.max(0, t.lives)) + '🖤'.repeat(Math.max(0, t.max - t.lives));
+
   function renderQuestion(ctx, state) {
     const item = state.queue[state.pos];
     if (!item) return renderResults(ctx, state);
+    if (item.lessonIdx != null) { ctx.idx = item.lessonIdx; ctx.lesson = ctx.unit.data.lessons[ctx.idx]; } // trial items come from different lessons
     const q = item.q;
     const pct = Math.round(state.pos / state.queue.length * 100);
     let hintUsed = false, chosen = null;
@@ -405,6 +599,7 @@
           <div class="progress"><div style="width:${pct}%"></div></div>
           <div class="combo ${state.combo >= 2 ? 'hot' : ''}" id="combo">${state.combo >= 2 ? `🔥 ×${state.combo}` : ''}</div>
         </div>
+        ${state.trial ? `<div class="trial-bar"><span>🏆 Mastery Trial · ${esc(ctx.lesson.title)}</span><span class="hearts" id="hearts">${hearts(state.trial)}</span></div>` : ''}
         ${state.battle ? Battle.arenaHtml(state.battle) : ''}
         ${item.original ? '' : `<div class="tag mastery">🔁 ${state.battle ? 'Rematch move' : 'Mastery check'} — same skill, new problem</div>`}
         <div class="card question pop-in" id="qCard">
@@ -418,7 +613,7 @@
         </div>
         <div id="feedback"></div>
         <div class="action-bar" id="actions">
-          ${q.hint ? '<button class="btn btn-ghost" id="hintBtn">💡 Hint</button>' : '<span></span>'}
+          ${q.hint && !state.trial ? '<button class="btn btn-ghost" id="hintBtn">💡 Hint</button>' : '<span></span>'}
           <button class="btn btn-primary btn-lg" id="check" disabled>Check</button>
         </div>
         ${tutorBox()}
@@ -473,7 +668,7 @@
     const q = item.q;
     if (item.attempts === 1 && item.original) state.firstTry++;
     const hit = state.battle ? Battle.attack(state.battle, { combo: state.combo, isLast: state.pos === state.queue.length - 1 }) : null;
-    state.combo++; state.bestCombo = Math.max(state.bestCombo, state.combo); state.xp += r.xp;
+    state.combo++; state.bestCombo = Math.max(state.bestCombo, state.combo); state.xp += r.xp; state.gems = (state.gems || 0) + (r.gems || 0);
     if (!hit) state.combo >= 2 ? Sound.combo(state.combo) : Sound.correct();
     if (state.combo > 0 && state.combo % 3 === 0) burst({ particleCount: 60 });
     setTimeout(() => Sound.xp(), 180);
@@ -484,7 +679,7 @@
     $('#combo').className = `combo ${state.combo >= 2 ? 'hot pop-in' : ''}`; $('#combo').textContent = state.combo >= 2 ? `🔥 ×${state.combo}` : '';
     const praise = ['Nailed it!', 'Correct!', 'Clean!', 'Yes!', 'Locked in!'][Math.floor(Math.random() * 5)];
     $('#feedback').innerHTML = `
-      <div class="fb good pop-in"><div class="fb-head">${hit ? `💥 ${hit.ko ? 'K.O.! Boss defeated!' : hit.ult ? `ULTIMATE! ${hit.damage} damage` : hit.crit ? `Critical hit! ${hit.damage} damage` : hit.damage ? `${praise} ${hit.damage} damage` : `${praise} The boss is hanging on!`}` : `✅ ${praise}`} <span class="xp-chip">+${r.xp} XP</span></div>
+      <div class="fb good pop-in"><div class="fb-head">${hit ? `💥 ${hit.ko ? 'K.O.! Boss defeated!' : hit.ult ? `ULTIMATE! ${hit.damage} damage` : hit.crit ? `Critical hit! ${hit.damage} damage` : hit.damage ? `${praise} ${hit.damage} damage` : `${praise} The boss is hanging on!`}` : `✅ ${praise}`} <span class="xp-chip">+${r.xp} XP</span>${r.gems ? `<span class="gem-chip">+${r.gems} 💎</span>` : ''}</div>
       ${r.partial && r.grade ? `<div class="prose">${Render.md(r.grade.feedback)}</div>` : ''}
       ${q.kind === 'mcq' && q.choice_feedback?.[chosen] ? `<div class="prose small">${Render.inline(q.choice_feedback[chosen])}</div>` : ''}
       <details><summary>See full solution</summary><ol>${q.solution_steps.map((s) => `<li>${Render.inline(s)}</li>`).join('')}</ol></details></div>`;
@@ -496,6 +691,7 @@
     const q = item.q;
     state.combo = 0;
     const blow = state.battle ? Battle.counter(state.battle) : null;
+    if (state.trial) { state.trial.lives--; const h = $('#hearts'); if (h) { h.textContent = hearts(state.trial); h.classList.add('shake'); } }
     if (!blow) Sound.wrong();
     $('#qCard').classList.add('shake');
     $('#combo').textContent = '';
@@ -523,7 +719,7 @@
 
     // Mastery loop: queue a fresh problem on the same skill (AI) or a reshuffled repeat (demo).
     const key = item.original ? item.qIdx : `s${state.pos}`;
-    if (!state.similarAsked.has(key) && state.queue.length < state.total * 2 + 2) {
+    if (!state.trial && !state.similarAsked.has(key) && state.queue.length < state.total * 2 + 2) {
       state.similarAsked.add(key);
       const slot = { q: shuffleMcq(q), qIdx: item.qIdx, attempts: 0, original: false, pending: true };
       state.queue.push(slot);
@@ -533,7 +729,13 @@
     }
 
     const nextSteps = () => {
-      if (q.kind === 'frq' && item.attempts < 3) {
+      if (state.trial?.lives <= 0) {
+        $('#feedback').insertAdjacentHTML('afterbegin', '<div class="fb ko-panel pop-in"><div class="fb-head">💔 Out of lives</div>Read the explanation below, then try the trial again. It will be different questions next time.</div>');
+        setActions(`<span></span><button class="btn btn-primary btn-lg" id="next">See results</button>`);
+        $('#next').onclick = () => renderResults(ctx, state);
+        return;
+      }
+      if (q.kind === 'frq' && item.attempts < 3 && !state.trial) {
         setActions(`<button class="btn btn-ghost" id="skip">Show answer & move on</button><button class="btn btn-primary btn-lg" id="retry">${state.battle ? '⚔️ Counterattack ↻' : 'Try again ↻'}</button>`);
         $('#retry').onclick = () => { Sound.click(); renderQuestion(ctx, state); };
         $('#skip').onclick = () => revealAndContinue(ctx, state, q);
@@ -562,7 +764,34 @@
 
   function setActions(html) { $('#actions').innerHTML = html; }
 
+  async function renderTrialResults(ctx, state) {
+    const passed = state.trial.lives > 0;
+    const acc = state.total ? state.firstTry / state.total : 0;
+    let res;
+    try { res = await api('/trial-complete', { body: { unitId: ctx.unitId, passed, accuracy: acc } }); } catch (e) { toast(e.message, 'bad'); return; }
+    app.innerHTML = `
+      <div class="page narrow center">
+        <div class="card results pop-in">
+          <div class="result-boss ${passed ? 'alive' : ''}">${passed ? '🏆' : '💔'}</div>
+          <h1>${passed ? 'Trial passed!' : 'Trial failed'}</h1>
+          <p class="muted">${passed ? (res.firstPass ? 'First clear! You earned a trophy for this unit.' : 'Cleared again. Nice consistency.') : 'You ran out of lives. Review the missed skills and try again.'}</p>
+          <div class="stats">
+            <div><b>${Math.round(acc * 100)}%</b><small>accuracy</small></div>
+            <div><b>${hearts(state.trial)}</b><small>lives left</small></div>
+            <div><b>💎 ${(state.gems || 0) + res.gems}</b><small>gems earned</small></div>
+          </div>
+          ${passed && res.firstPass ? `<p class="perfect">🎁 Trials passed: ${res.trialsPassed}. Trial skins unlock in the <a href="#/armory">Armory</a>!</p>` : ''}
+          ${state.missed.length ? `<div class="review"><h3>Review these</h3><ul>${[...new Set(state.missed)].map((m) => `<li>${Render.inline(m)}</li>`).join('')}</ul></div>` : ''}
+          <div class="row"><button class="btn btn-ghost" id="again">↻ Try again</button><a class="btn btn-primary" href="#/unit/${ctx.unitId}">Map</a></div>
+        </div>
+      </div>`;
+    passed ? (Sound.complete(), burst({ particleCount: 180, spread: 120 })) : Sound.ko();
+    updateUser(res.user);
+    $('#again').onclick = () => startTrial(ctx);
+  }
+
   async function renderResults(ctx, state) {
+    if (state.trial) return renderTrialResults(ctx, state);
     const acc = state.total ? state.firstTry / state.total : 0;
     let res;
     try { res = await api('/lesson-complete', { body: { unitId: ctx.unitId, lessonIdx: ctx.idx, accuracy: acc } }); } catch (e) { toast(e.message, 'bad'); return; }
@@ -579,6 +808,7 @@
             <div><b>${Math.round(acc * 100)}%</b><small>first-try accuracy</small></div>
             <div><b>${state.xp + res.bonus}</b><small>XP earned</small></div>
             <div><b>🔥 ${state.bestCombo}</b><small>best combo</small></div>
+            <div><b>💎 ${(state.gems || 0) + (res.gems || 0)}</b><small>gems earned</small></div>
             ${state.battle ? `<div><b>💥 ${state.battle.damageDealt}</b><small>damage dealt</small></div><div><b>❤️ ${state.battle.revives}</b><small>revives used</small></div>` : ''}
           </div>
           ${state.missed.length ? `<div class="review"><h3>Review these before your test</h3><ul>${[...new Set(state.missed)].map((m) => `<li>${Render.inline(m)}</li>`).join('')}</ul></div>` : '<p class="perfect">Flawless. You own this skill. 💪</p>'}
@@ -607,6 +837,8 @@
       else if (parts[0] === 'unit') await renderUnit(parts[1]);
       else if (parts[0] === 'lesson') await renderLesson(parts[1], Number(parts[2]));
       else if (parts[0] === 'building') renderBuilding(parts[1]);
+      else if (parts[0] === 'settings') await renderSettings();
+      else if (parts[0] === 'armory') await renderArmory();
       else location.hash = '#/';
     } catch (e) {
       if (me) app.innerHTML = `<div class="page center"><div class="card"><h2>Something went wrong</h2><p>${esc(e.message)}</p><a class="btn btn-primary" href="#/">Home</a></div></div>`;
@@ -614,7 +846,7 @@
   }
 
   async function boot() {
-    try { const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); } catch { me = null; }
+    try { const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); loadCatalog().catch(() => {}); } catch { me = null; }
     route();
   }
 

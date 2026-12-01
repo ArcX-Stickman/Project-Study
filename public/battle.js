@@ -20,14 +20,25 @@ const Battle = (() => {
   };
   const TAUNTS = ['You call that studying?', 'I’ve crushed a thousand students!', 'Your notes won’t save you!', 'Prove you actually know this!'];
 
-  const getHero = () => { try { return HEROES[localStorage.getItem('ps-hero')] ? localStorage.getItem('ps-hero') : null; } catch { return null; } };
+  /** A hero key is 'knight' | 'mage' | 'ninja' or 'custom:<id>' (a character made in the Armory, stored in this browser). */
+  function resolveHero(key) {
+    if (key?.startsWith('custom:') && typeof Pixel !== 'undefined') {
+      const c = Pixel.customs().find((k) => 'custom:' + k.id === key);
+      if (c) { const base = HEROES[c.cls] || HEROES.knight; return { ...base, name: c.name, emoji: '⭐', custom: true }; }
+    }
+    return HEROES[key] || null;
+  }
+  const getHero = () => { try { const k = localStorage.getItem('ps-hero'); return resolveHero(k) ? k : null; } catch { return null; } };
   const setHero = (k) => { try { localStorage.setItem('ps-hero', k); } catch {} };
 
   function pickHero() {
     return new Promise((resolve) => {
       const m = document.createElement('div'); m.className = 'modal-backdrop';
-      m.innerHTML = `<div class="modal modal-wide pop-in"><h2>Choose your hero</h2><p class="muted">Your hero levels up with your XP. You can switch anytime.</p>
-        <div class="hero-pick">${Object.entries(HEROES).map(([k, h]) => `<button class="hero-card" data-k="${k}"><span class="hero-big">${h.emoji}</span><b>${h.name}</b><small>${h.blurb}</small></button>`).join('')}</div></div>`;
+      const customs = typeof Pixel !== 'undefined' ? Pixel.customs() : [];
+      const cards = [...Object.entries(HEROES).map(([k, h]) => [k, h.name, h.blurb]), ...customs.map((c) => ['custom:' + c.id, c.name, `Your character · fights like a ${HEROES[c.cls]?.name || 'Knight'}`])];
+      m.innerHTML = `<div class="modal modal-wide pop-in"><h2>Choose your hero</h2><p class="muted">Your hero levels up with your XP. Skins and your own characters live in the <a href="#/armory">Armory</a>.</p>
+        <div class="hero-pick">${cards.map(([k, name, blurb]) => `<button class="hero-card" data-k="${Render.esc(k)}"><span class="hero-big" data-sprite="${Render.esc(k)}"></span><b>${Render.esc(name)}</b><small>${Render.esc(blurb)}</small></button>`).join('')}</div></div>`;
+      m.querySelectorAll('[data-sprite]').forEach((el) => { try { el.appendChild(Pixel.heroSprite(el.dataset.sprite, 5)); } catch { el.textContent = HEROES[el.dataset.sprite]?.emoji || '⭐'; } });
       m.querySelectorAll('.hero-card').forEach((b) => b.onclick = () => { Sound.select(); setHero(b.dataset.k); m.remove(); resolve(b.dataset.k); });
       document.body.appendChild(m);
     });
@@ -42,7 +53,7 @@ const Battle = (() => {
 
   function create({ lesson, subject, idx, level, total }) {
     const heroKey = getHero() || 'knight';
-    const hero = HEROES[heroKey];
+    const hero = resolveHero(heroKey);
     const pmax = 100 + (hero.hp || 0) + Math.min(50, (level - 1) * 5);
     return {
       heroKey, hero, boss: bossFor(lesson, subject, idx), subject, level,
@@ -154,9 +165,10 @@ const Battle = (() => {
   /** Called after each question renders. Plays the intro once. */
   async function mount(b, onSwitchHero) {
     const sw = document.getElementById('heroSwitch');
-    if (sw) sw.onclick = async () => { const k = await pickHero(); b.heroKey = k; b.hero = HEROES[k]; onSwitchHero?.(); };
+    if (sw) sw.onclick = async () => { const k = await pickHero(); b.heroKey = k; b.hero = resolveHero(k); onSwitchHero?.(); };
+    if (!px() && b.hero.custom) { const el = document.getElementById('heroSprite'); el.textContent = ''; const c = Pixel.heroSprite(b.heroKey, 4); c.classList.add('emoji-mode-sprite'); el.appendChild(c); }
     if (px()) {
-      document.getElementById('heroSprite').appendChild(Pixel.sprite(b.heroKey, 6));
+      document.getElementById('heroSprite').appendChild(Pixel.heroSprite(b.heroKey, 6));
       document.getElementById('bossSprite').appendChild(Pixel.sprite(Pixel.bossSprite(b.boss), 6));
       Pixel.background(document.getElementById('pxBg'), b.subject);
       // refresh HP colors for the freshly drawn bars (without drain sounds)
@@ -243,5 +255,5 @@ const Battle = (() => {
     if (px()) say(`${b.hero.name.toUpperCase()} got back up! Keep fighting!`, 0, b);
   }
 
-  return { pickHero, getHero, create, arenaHtml, mount, attack, counter, revive, HEROES };
+  return { bossFor, resolveHero, pickHero, getHero, create, arenaHtml, mount, attack, counter, revive, HEROES };
 })();

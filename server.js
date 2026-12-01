@@ -4,8 +4,10 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, UPLOAD_DIR } from './lib/db.js';
-import { aiEnabled, PROVIDER, modelLabel, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
+import { db, UPLOAD_DIR, getSetting, setSetting } from './lib/db.js';
+import { aiConfig } from './lib/config.js';
+import { SKINS } from './lib/catalog.js';
+import { aiEnabled, provider, modelLabel, testKey, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
 import { buildImportPrompt } from './lib/importPrompt.js';
 import { normalizePlan, extractJson } from './lib/normalize.js';
 import { UnitPlan } from './lib/schemas.js';
@@ -26,7 +28,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https://upload.wikimedia.org", "font-src 'self' data:", "connect-src 'self'",
+    "img-src 'self' data: blob: https://upload.wikimedia.org", "font-src 'self' data:", "connect-src 'self'",
     "worker-src blob:", "object-src 'none'", "frame-ancestors 'none'",
   ].join('; '));
   next();
@@ -65,7 +67,10 @@ function auth(req, res, next) {
   next();
 }
 
-const publicUser = (u) => ({ id: u.id, username: u.username, xp: u.xp, streak: u.streak, last_day: u.last_day });
+const publicUser = (u) => ({ id: u.id, username: u.username, xp: u.xp, streak: u.streak, last_day: u.last_day, gems: u.gems, owned: JSON.parse(u.owned || '[]'), is_admin: !!u.is_admin });
+const getUser = (id) => db.prepare('SELECT * FROM users WHERE id=?').get(id);
+const addGems = (id, n) => { if (n) db.prepare('UPDATE users SET gems=MAX(0, gems+?) WHERE id=?').run(n, id); };
+const trialsPassed = (id) => db.prepare("SELECT COUNT(*) n FROM trial_results WHERE user_id=? AND kind='mastery' AND best>0").get(id).n;
 
 app.post('/api/signup', (req, res) => {
   const { username, password } = req.body || {};
@@ -73,7 +78,8 @@ app.post('/api/signup', (req, res) => {
   if (typeof password !== 'string' || password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
   if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) return res.status(409).json({ error: 'That username is taken.' });
   const salt = crypto.randomBytes(16).toString('hex');
-  const { lastInsertRowid } = db.prepare('INSERT INTO users (username, pass_hash, salt) VALUES (?, ?, ?)').run(username, hash(password, salt), salt);
+  const first = !db.prepare('SELECT 1 FROM users WHERE is_admin=1').get();
+  const { lastInsertRowid } = db.prepare('INSERT INTO users (username, pass_hash, salt, is_admin) VALUES (?, ?, ?, ?)').run(username, hash(password, salt), salt, first ? 1 : 0);
   startSession(res, Number(lastInsertRowid));
   res.json({ ok: true });
 });
@@ -95,7 +101,7 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', auth, async (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
-  res.json({ user: publicUser(u), ai: aiEnabled, provider: aiEnabled ? PROVIDER : null, model: await modelLabel().catch(() => null) });
+  res.json({ user: publicUser(u), ai: aiEnabled(), provider: provider() || null, model: await modelLabel().catch(() => null) });
 });
 
 // ---------- AI rate limiting (protects your API bill) ----------
@@ -108,7 +114,7 @@ function consumeAiCall(userId) {
   return true;
 }
 function aiBudget(req, res, next) {
-  if (!aiEnabled || consumeAiCall(req.userId)) return next();
+  if (!aiEnabled() || consumeAiCall(req.userId)) return next();
   res.status(429).json(LIMIT_MSG);
 }
 
@@ -116,6 +122,77 @@ const aiError = (res, e) => {
   console.error('AI error:', e);
   res.status(502).json({ error: e?.message?.slice(0, 300) || 'AI request failed.' });
 };
+
+// ---------- AI settings (set from the app instead of editing .env) ----------
+function admin(req, res, next) {
+  if (getUser(req.userId)?.is_admin) return next();
+  res.status(403).json({ error: 'Only the person who runs this server (the first account) can change AI settings.' });
+}
+const mask = (k) => (k ? `••••${k.slice(-4)}` : '');
+
+app.get('/api/settings', auth, async (req, res) => {
+  const c = aiConfig();
+  res.json({
+    provider: c.provider || 'none', chosen: getSetting('provider') || 'auto',
+    gemini: mask(c.geminiKey), anthropic: mask(c.anthropicKey),
+    fromEnv: { gemini: !getSetting('gemini_key') && !!process.env.GEMINI_API_KEY, anthropic: !getSetting('anthropic_key') && !!process.env.ANTHROPIC_API_KEY },
+    model: await modelLabel().catch((e) => `error: ${e.message}`),
+    canEdit: !!getUser(req.userId)?.is_admin,
+  });
+});
+
+app.post('/api/settings/test', auth, admin, async (req, res) => {
+  const { which, key } = req.body || {};
+  const k = String(key || '').trim() || (which === 'gemini' ? aiConfig().geminiKey : aiConfig().anthropicKey);
+  if (!['gemini', 'anthropic'].includes(which) || !k) return res.status(400).json({ error: 'Paste a key first.' });
+  try { res.json({ ok: true, message: await testKey(which, k) }); }
+  catch (e) { res.status(400).json({ error: `That key didn't work: ${String(e.message).slice(0, 200)}` }); }
+});
+
+app.post('/api/settings', auth, admin, (req, res) => {
+  const { provider: p, geminiKey, anthropicKey, clear } = req.body || {};
+  if (p !== undefined) {
+    if (!['auto', 'gemini', 'anthropic', 'none'].includes(p)) return res.status(400).json({ error: 'Unknown provider.' });
+    setSetting('provider', p === 'auto' ? null : p);
+  }
+  if (geminiKey) setSetting('gemini_key', String(geminiKey).trim().slice(0, 300));
+  if (anthropicKey) setSetting('anthropic_key', String(anthropicKey).trim().slice(0, 300));
+  if (clear === 'gemini') setSetting('gemini_key', null);
+  if (clear === 'anthropic') setSetting('anthropic_key', null);
+  res.json({ ok: true, provider: provider() || 'none' });
+});
+
+// ---------- rewards: skins shop and trials ----------
+app.get('/api/catalog', auth, (req, res) => res.json({ skins: SKINS, trialsPassed: trialsPassed(req.userId) }));
+
+app.post('/api/shop/buy', auth, (req, res) => {
+  const skin = SKINS.find((k) => k.id === req.body?.id);
+  if (!skin) return res.status(404).json({ error: 'No such skin.' });
+  const u = getUser(req.userId);
+  const owned = JSON.parse(u.owned || '[]');
+  if (skin.price === 0 || owned.includes(skin.id)) return res.json({ user: publicUser(u) });
+  if (skin.trials) {
+    if (trialsPassed(req.userId) < skin.trials) return res.status(400).json({ error: `Pass ${skin.trials} Mastery Trial${skin.trials > 1 ? 's' : ''} to unlock this skin.` });
+  } else if (u.gems < skin.price) return res.status(400).json({ error: `You need ${skin.price - u.gems} more gems. Keep studying!` });
+  owned.push(skin.id);
+  db.prepare('UPDATE users SET owned=?, gems=gems-? WHERE id=?').run(JSON.stringify(owned), skin.trials ? 0 : skin.price, req.userId);
+  res.json({ user: publicUser(getUser(req.userId)) });
+});
+
+app.post('/api/trial-complete', auth, (req, res) => {
+  const { unitId, passed, accuracy } = req.body || {};
+  const unit = db.prepare('SELECT id FROM units WHERE id=? AND user_id=?').get(unitId, req.userId);
+  if (!unit) return res.status(404).json({ error: 'Not found' });
+  const score = passed ? Math.max(0.01, Math.min(1, Number(accuracy) || 0)) : 0;
+  const prev = db.prepare("SELECT best FROM trial_results WHERE user_id=? AND unit_id=? AND kind='mastery'").get(req.userId, unit.id);
+  db.prepare(`INSERT INTO trial_results (user_id, unit_id, kind, best) VALUES (?, ?, 'mastery', ?)
+    ON CONFLICT(user_id, unit_id, kind) DO UPDATE SET best=MAX(best, excluded.best)`).run(req.userId, unit.id, score);
+  const firstPass = passed && !(prev?.best > 0);
+  const gems = passed ? (firstPass ? 40 : 10) : 0;
+  addGems(req.userId, gems);
+  const user = passed ? awardXp(req.userId, firstPass ? 100 : 25) : publicUser(getUser(req.userId));
+  res.json({ gems, firstPass, user, trialsPassed: trialsPassed(req.userId) });
+});
 
 // ---------- courses & units ----------
 const COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#fdcb6e', '#e84393', '#00cec9', '#d63031'];
@@ -187,7 +264,8 @@ app.get('/api/units/:id', auth, (req, res) => {
   if (!u) return res.status(404).json({ error: 'Not found' });
   const results = db.prepare('SELECT lesson_idx, stars, best_accuracy FROM lesson_results WHERE user_id=? AND unit_id=?').all(req.userId, u.id);
   const course = db.prepare('SELECT id, name, emoji, color FROM courses WHERE id=?').get(u.course_id);
-  res.json({ unit: u, results, course });
+  const trial = db.prepare("SELECT best FROM trial_results WHERE user_id=? AND unit_id=? AND kind='mastery'").get(req.userId, u.id);
+  res.json({ unit: u, results, course, trialBest: trial?.best ?? null });
 });
 
 // ---------- upload & generation ----------
@@ -199,7 +277,7 @@ const upload = multer({
 
 app.post('/api/upload', auth, aiBudget, upload.single('file'), (req, res) => {
   const text = String(req.body?.text || '').slice(0, 200_000);
-  if (!req.file && !text.trim() && aiEnabled) return res.status(400).json({ error: 'Upload a PDF or paste your notes.' });
+  if (!req.file && !text.trim() && aiEnabled()) return res.status(400).json({ error: 'Upload a PDF or paste your notes.' });
   if (req.file && req.file.mimetype === 'application/pdf') {
     const head = fs.readFileSync(req.file.path).subarray(0, 5).toString();
     if (head !== '%PDF-') { fs.rmSync(req.file.path, { force: true }); return res.status(400).json({ error: 'That file is not a valid PDF.' }); }
@@ -227,7 +305,7 @@ app.post('/api/units/:id/retry', auth, aiBudget, (req, res) => {
   if (!u) return res.status(404).json({ error: 'Not found' });
   if (u.status !== 'error') return res.status(400).json({ error: 'This unit is not in a failed state.' });
   const hasSource = (u.source_path && fs.existsSync(u.source_path)) || u.source_text;
-  if (aiEnabled && !hasSource) return res.status(410).json({ error: 'The original file for this unit was not saved. Delete it and upload the PDF again.' });
+  if (aiEnabled() && !hasSource) return res.status(410).json({ error: 'The original file for this unit was not saved. Delete it and upload the PDF again.' });
   db.prepare("UPDATE units SET status='processing', error=NULL WHERE id=?").run(u.id);
   const autoCourse = ['Unsorted', 'Organizing…'].includes(u.course_name);
   if (autoCourse) db.prepare("UPDATE courses SET name='Organizing…' WHERE id=?").run(u.course_id);
@@ -243,7 +321,7 @@ async function runGeneration(unitId, userId, autoCourse) {
   const u = db.prepare('SELECT u.*, c.name AS course_name FROM units u JOIN courses c ON c.id=u.course_id WHERE u.id=?').get(unitId);
   try {
     let plan;
-    if (!aiEnabled) {
+    if (!aiEnabled()) {
       await new Promise((r) => setTimeout(r, 2500));
       plan = structuredClone(demoUnit);
     } else {
@@ -353,7 +431,7 @@ app.post('/api/answer', auth, async (req, res) => {
     const ans = String(answer || '').slice(0, 2000);
     const quick = quickCheck(q, ans);
     if (quick === true) correct = true;
-    else if (!aiEnabled) { correct = false; grade = demoGrade(q, ans); }
+    else if (!aiEnabled()) { correct = false; grade = demoGrade(q, ans); }
     else {
       // Budget check inline so instant local checks never count against the limit.
       if (!consumeAiCall(req.userId)) return res.status(429).json(LIMIT_MSG);
@@ -366,8 +444,10 @@ app.post('/api/answer', auth, async (req, res) => {
 
   const xp = correct ? (attempt === 1 ? 20 : 10) + 5 * Math.min(Math.max(Number(combo) || 0, 0), 5) : 0;
   db.prepare('INSERT INTO attempts (user_id, unit_id, lesson_idx, q_idx, correct) VALUES (?, ?, ?, ?, ?)').run(req.userId, unit.id, lessonIdx, qIdx, correct ? 1 : 0);
-  const user = xp ? awardXp(req.userId, xp) : publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(req.userId));
-  res.json({ correct, xp, user, grade, partial: grade?.verdict === 'partially_correct' });
+  const gems = correct ? (attempt === 1 ? 2 : 1) : 0;
+  addGems(req.userId, gems);
+  const user = xp ? awardXp(req.userId, xp) : publicUser(getUser(req.userId));
+  res.json({ correct, xp, gems, user, grade, partial: grade?.verdict === 'partially_correct' });
 });
 
 app.post('/api/similar', auth, aiBudget, async (req, res) => {
@@ -376,7 +456,7 @@ app.post('/api/similar', auth, aiBudget, async (req, res) => {
   if (!unit?.data) return res.status(404).json({ error: 'Unit not found' });
   const { lesson, q } = getQuestion(unit, Number(lessonIdx), Number(qIdx), provided);
   if (!q) return res.status(400).json({ error: 'Question not found' });
-  if (!aiEnabled) return res.json({ question: null });
+  if (!aiEnabled()) return res.json({ question: null });
   try {
     const nq = await similarQuestion({ question: q, studentAnswer: answer, lessonTitle: lesson.title, subject: unit.subject });
     if (nq.kind === 'mcq' && !(nq.correct_index >= 0 && nq.correct_index < nq.choices.length)) nq.kind = 'frq';
@@ -390,13 +470,13 @@ app.post('/api/tutor', auth, aiBudget, async (req, res) => {
   const lesson = unit?.data?.lessons?.[Number(lessonIdx)];
   if (!lesson) return res.status(404).json({ error: 'Lesson not found' });
   if (!String(message || '').trim()) return res.status(400).json({ error: 'Ask something!' });
-  if (!aiEnabled) return res.json({ answer: '*(Demo mode)* Add a free `GEMINI_API_KEY` (see README) to chat with the AI tutor about this lesson.', visual: { type: 'none' } });
+  if (!aiEnabled()) return res.json({ answer: '*(Demo mode)* Add a free `GEMINI_API_KEY` (see README) to chat with the AI tutor about this lesson.', visual: { type: 'none' } });
   try { res.json(await tutor({ lesson, questionText, message: String(message).slice(0, 2000), subject: unit.subject })); }
   catch (e) { aiError(res, e); }
 });
 
 app.post('/api/lesson-complete', auth, (req, res) => {
-  const { lessonIdx, accuracy } = req.body || {};
+  const { lessonIdx, accuracy, foundGems } = req.body || {};
   const unit = loadUnit(req);
   if (!unit?.data?.lessons?.[Number(lessonIdx)]) return res.status(404).json({ error: 'Not found' });
   const acc = Math.max(0, Math.min(1, Number(accuracy) || 0));
@@ -406,8 +486,11 @@ app.post('/api/lesson-complete', auth, (req, res) => {
     ON CONFLICT(user_id, unit_id, lesson_idx) DO UPDATE SET stars=MAX(stars, excluded.stars), best_accuracy=MAX(best_accuracy, excluded.best_accuracy)`)
     .run(req.userId, unit.id, lessonIdx, stars, acc);
   const bonus = prev ? 15 : 50;
+  // Gems: 5 per star the first time, 5 per extra star when you beat your best, plus gems picked up in a dungeon (capped).
+  const gems = (prev ? 5 * Math.max(0, stars - prev.stars) + 1 : 5 * stars) + Math.min(15, Math.max(0, Number(foundGems) || 0));
+  addGems(req.userId, gems);
   const user = awardXp(req.userId, bonus);
-  res.json({ stars, bonus, user, newBest: !prev || stars > prev.stars });
+  res.json({ stars, bonus, gems, user, newBest: !prev || stars > prev.stars });
 });
 
 app.get('/api/image', auth, async (req, res) => {
@@ -420,6 +503,6 @@ app.get('/{*splat}', (req, res) => res.sendFile(path.resolve('public/index.html'
 
 app.listen(PORT, async () => {
   console.log(`\n  📚 Project Study running at http://localhost:${PORT}`);
-  if (aiEnabled) console.log(`  🤖 AI: ${await modelLabel()}`);
+  if (aiEnabled()) console.log(`  🤖 AI: ${await modelLabel()}`);
   else console.log('  🧪 No AI key set — uploads create a sample unit. Free options: set GEMINI_API_KEY, or use "Import from a free chatbot" in the app.\n');
 });
