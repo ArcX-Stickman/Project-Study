@@ -127,7 +127,17 @@ const MP = (() => {
     loadFriends();
   }
 
-  const controlsHelp = () => `<div class="keys"><span><kbd>A</kbd><kbd>D</kbd> move</span><span><kbd>W</kbd> jump</span><span><kbd>S</kbd> block</span><span><kbd>J</kbd> punch</span><span><kbd>K</kbd> kick</span><span><kbd>L</kbd> Ki blast (34 Ki)</span><span><kbd>I</kbd> SUPER (100 Ki)</span><span><kbd>1</kbd>–<kbd>4</kbd> answer</span></div><p class="muted small">Phones and tablets get on-screen buttons. Typing an answer leaves you standing still. Answer fast!</p>`;
+  const controlsHelp = () => `<div class="keys"><span><kbd>A</kbd><kbd>D</kbd> move</span><span><kbd>W</kbd> jump</span><span><kbd>S</kbd> block</span><span><kbd>1</kbd>–<kbd>4</kbd> answer</span></div>
+    <table class="moves"><tr><th>Move</th><th>Keys</th><th>Energy</th></tr>
+    <tr><td>Punch → punch → kick combo</td><td><kbd>J</kbd> <kbd>J</kbd> <kbd>K</kbd></td><td>4 / 4 / 6</td></tr>
+    <tr><td>Kick</td><td><kbd>K</kbd></td><td>6</td></tr>
+    <tr><td>Rush punch (dash in)</td><td>toward + <kbd>J</kbd></td><td>12</td></tr>
+    <tr><td>Uppercut (launches, then juggle!)</td><td><kbd>S</kbd> + <kbd>J</kbd></td><td>10</td></tr>
+    <tr><td>Sweep (knockdown)</td><td><kbd>S</kbd> + <kbd>K</kbd></td><td>8</td></tr>
+    <tr><td>Energy blast</td><td><kbd>L</kbd></td><td>20</td></tr>
+    <tr><td>Teleport behind them</td><td><kbd>S</kbd> + <kbd>L</kbd></td><td>15</td></tr>
+    <tr><td>SUPER beam (mash <kbd>J</kbd> if beams clash!)</td><td><kbd>I</kbd></td><td>60</td></tr></table>
+    <p class="muted small">⚡ Correct answer +25 energy · ⭐ hard question +40 · wrong −8. Attack with too little energy and you get <b>EXHAUSTED</b>: dizzy for a moment, your opponent gets an opening, and you get a hard question. Answering it correctly snaps you out of it. Phones get on-screen buttons.</p>`;
 
   async function loadFriends() {
     const box = $('#friendsBox'); if (!box) return;
@@ -203,7 +213,7 @@ const MP = (() => {
           <div class="tp-dir"><button data-k="left">◀</button><button data-k="up">▲</button><button data-k="block">🛡</button><button data-k="right">▶</button></div>
           <div class="tp-act"><button data-tap="punch">P</button><button data-tap="kick">K</button><button data-tap="special" class="ki">⚡</button><button data-tap="superBtn" class="sup">💥</button></div>
         </div>` : ''}
-        <div class="card qcard"><div class="q-label">${fighting ? '⚡ Answer to charge Ki' : '📖 Study while you watch'}</div><div id="qBox"></div></div>
+        <div class="card qcard"><div class="q-label">${fighting ? '⚡ Answer to gain energy: every move costs energy!' : '📖 Study while you watch'}</div><div id="qBox"></div></div>
         <details class="card controls-help"><summary><b>🎮 Controls</b></summary>${controlsHelp()}</details>
       </div>`;
     renderer = Fighter.makeRenderer($('#stage'), { onEvent: fightSound });
@@ -236,12 +246,18 @@ const MP = (() => {
     keyHandlers = null;
   }
 
+  // Custom sound effects from the fighter's skin, falling back to the default sounds.
+  function sfx(slot, key, fallback) { const s = renderer?.skin(slot)?.data?.sfx?.[key]; if (s) Sound.play(s); else fallback(); }
   function fightSound(e) {
-    if (e.type === 'hit') (e.kind === 'super' ? Sound.ultimate : e.power >= 65 ? Sound.crit : Sound.hit)();
+    if (e.type === 'hit') sfx(e.slot, e.kind === 'super' ? 'super' : e.kind === 'punch' || e.kind === 'kick' ? 'punch' : 'hit', e.kind === 'super' ? Sound.ultimate : e.power >= 65 ? Sound.crit : Sound.hit);
+    if (e.type === 'exhausted') { Sound.wrong(); if (match && e.slot === match.you) A().toast('😵 EXHAUSTED! Answer the ⭐ hard question to recover!', 'bad'); }
+    if (e.type === 'clash-start') Sound.encounter();
+    if (e.type === 'wall') Sound.crit();
+    if (e.type === 'teleport') Sound.whoosh();
     if (e.type === 'block') Sound.click();
-    if (e.type === 'shoot') Sound.slash();
-    if (e.type === 'super') Sound.ultimate();
-    if (e.type === 'ko') Sound.ko();
+    if (e.type === 'shoot') sfx(e.slot, 'special', Sound.slash);
+    if (e.type === 'super') sfx(e.slot, 'super', Sound.ultimate);
+    if (e.type === 'ko') sfx(e.slot, 'ko', Sound.ko);
     if (e.type === 'fight') Sound.fight();
     if (e.type === 'round') Sound.encounter();
     if (e.type === 'charge' && match && e.slot === match.you) Sound.correct();
@@ -252,7 +268,7 @@ const MP = (() => {
     const box = $('#qBox'); if (!box) return;
     if (!question) { box.innerHTML = '<p class="muted">Loading a question…</p>'; return; }
     const q = question;
-    box.innerHTML = `<div class="prose mq-prompt">${Render.md(q.prompt)}</div>
+    box.innerHTML = `${q.hard ? '<div class="hard-badge">⭐ HARD QUESTION · +40 energy</div>' : ''}<div class="prose mq-prompt">${Render.md(q.prompt)}</div>
       ${q.kind === 'mcq'
         ? `<div class="choices mq-choices">${q.choices.map((c, i) => `<button class="choice" data-i="${i}"><span class="key">${i + 1}</span><span>${Render.inline(c)}</span></button>`).join('')}</div>`
         : '<div class="row"><input class="grow" id="mqIn" autocomplete="off" placeholder="Type answer + Enter"><button class="btn btn-primary" id="mqGo">Go</button></div>'}
@@ -267,8 +283,8 @@ const MP = (() => {
   }
   function showAnswerResult(m) {
     const res = $('#mqRes'); if (!res) return;
-    if (m.correct) { if (!m.fighting) Sound.correct(); res.innerHTML = `<div class="mq-ok pop-in">✅ Correct!${m.fighting ? ' +34 Ki ⚡' : ''}</div>`; }
-    else { Sound.wrong(); res.innerHTML = `<div class="mq-bad pop-in">❌ ${m.fighting ? '−12 Ki. ' : ''}Answer: <b>${Render.inline(m.answer)}</b>${m.explain ? `<div class="small">${Render.inline(m.explain)}</div>` : ''}</div>`; }
+    if (m.correct) { if (!m.fighting) Sound.correct(); res.innerHTML = `<div class="mq-ok pop-in">✅ Correct!${m.fighting ? ` +${m.gain} energy ⚡` : ''}</div>`; }
+    else { Sound.wrong(); res.innerHTML = `<div class="mq-bad pop-in">❌ ${m.fighting ? `${m.gain} energy. ` : ''}Answer: <b>${Render.inline(m.answer)}</b>${m.explain ? `<div class="small">${Render.inline(m.explain)}</div>` : ''}</div>`; }
   }
 
   function showEnd(m) {
@@ -290,41 +306,51 @@ const MP = (() => {
     $('#toRoom').onclick = () => { renderer?.stop(); renderer = null; match = null; renderRoom(); };
   }
 
-  // ---------- Fighter Locker + Skin Studio ----------
+  // ---------- Fighter Locker: your fighters, two makers, drafts, marketplace ----------
   async function renderLocker() {
     view = 'locker';
     const app = $('#app'); const fs = await A().api('/fskins');
-    const all = [...fs.presets.map((p) => ({ ...p, owned: true, preset: true })), ...fs.market];
-    const owned = all.filter((k) => k.owned), market = fs.market.filter((k) => !k.owned);
+    const all = [...fs.presets.map((p) => ({ ...p, owned: true, preset: true })), ...fs.market, ...fs.drafts];
+    const owned = all.filter((k) => k.owned && (k.preset || k.published)), market = fs.market.filter((k) => !k.mine);
     const studio = { hair: 'spiky', outfit: 'gi', colors: { hair: '#2fa8ff', skin: '#f2c19a', top: '#e23b4a', pants: '#1b1a2e', belt: '#ffd23f', band: '', aura: '#5fd3e8', eyes: '#1b1a2e' } };
-    const card = (k, action) => `<div class="skin-card ${k.id === fs.equipped ? 'on' : ''}"><canvas data-fs="${esc(k.id)}"></canvas><b>${esc(k.name)}</b>${k.creator ? `<small class="muted">by ${esc(k.creator)}${k.sales ? ` · ${k.sales} sold` : ''}</small>` : '<small class="muted">starter</small>'}${action}</div>`;
+    const tag = (k) => k.kind === 'pixel' ? '<span class="tag px-tag">✏️ hand-drawn</span>' : '';
+    const card = (k, action) => `<div class="skin-card ${k.id === fs.equipped ? 'on' : ''}"><canvas data-fs="${esc(k.id)}"></canvas><b>${esc(k.name)}</b>${tag(k)}${k.creator ? `<small class="muted">by ${esc(k.creator)}${k.sales ? ` · ${k.sales} sold` : ''}</small>` : '<small class="muted">starter</small>'}${action}</div>`;
+    const equipBtn = (k) => k.id === fs.equipped ? '<span class="tag equipped">Equipped</span>' : `<button class="btn btn-primary btn-sm" data-equip="${esc(k.id)}">Equip</button>`;
     app.innerHTML = `
       <div class="page">
         <a href="#/mp" class="back">← Multiplayer</a>
         <div class="armory-head"><h1>🥋 Fighter Locker</h1><div class="gem-bank">🪙 ${fs.tokens}</div></div>
-        <p class="muted">Win fights to earn tokens (🪙 10 per win vs friends, up to ${fs.dailyCap}/day; 🪙 2 vs CPU). Create your own fighter or buy one made by other players for 🪙 ${fs.price}. Creators earn 🪙 ${fs.cut} per sale.</p>
-        <div class="card"><h2>Your fighters</h2><div class="skin-grid">${owned.map((k) => card(k, k.id === fs.equipped ? '<span class="tag equipped">Equipped</span>' : `<button class="btn btn-primary btn-sm" data-equip="${esc(k.id)}">Equip</button>`)).join('')}</div></div>
-        <div class="card studio">
-          <h2>🎨 Skin Studio</h2>
-          <div class="studio-body">
-            <div class="studio-preview"><canvas id="studioCv"></canvas><small class="muted">Your fighter shows every move with these colors.</small></div>
-            <div class="studio-controls">
-              <label>Name <input id="sName" maxlength="20" placeholder="Fighter name"></label>
-              <label>Hair <select id="sHair">${['spiky', 'short', 'long', 'ponytail', 'mohawk', 'bald'].map((h) => `<option ${h === studio.hair ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
-              <label>Outfit <select id="sOutfit"><option value="gi">martial arts gi</option><option value="jacket">jacket</option><option value="tank">tank top</option></select></label>
-              <div class="swatches">${[['hair', 'Hair'], ['skin', 'Skin'], ['top', 'Top'], ['pants', 'Pants'], ['belt', 'Belt'], ['aura', 'Aura / Ki'], ['eyes', 'Eyes']].map(([k, l]) => `<label class="sw">${l}<input type="color" data-c="${k}" value="${studio.colors[k]}"></label>`).join('')}
-                <label class="sw">Headband<span class="band-row"><input type="checkbox" id="sBandOn"><input type="color" id="sBand" value="#ffffff"></span></label></div>
-              <button class="btn btn-ghost btn-sm" id="sRandom">🎲 Randomize</button>
-              <button class="btn btn-primary btn-lg" id="sCreate" ${fs.tokens < fs.price ? 'disabled' : ''}>Create for 🪙 ${fs.price}</button>
-              ${fs.tokens < fs.price ? `<p class="muted small">You need ${fs.price - fs.tokens} more 🪙. You can still design and preview for free.</p>` : ''}
-              <div class="form-error" id="sErr"></div>
+        <p class="muted">Win fights for tokens (🪙 10 vs friends, up to ${fs.dailyCap}/day · 🪙 2 vs CPU). Make a fighter, then publish it to the market at your price (🪙 ${fs.priceMin}–${fs.priceMax}). You earn <b>${Math.round(fs.royalty * 100)}%</b> of every sale and keep your own copy.</p>
+        <div class="card"><h2>Your fighters</h2><div class="skin-grid">${owned.map((k) => card(k, equipBtn(k))).join('')}</div></div>
+        ${fs.drafts.length ? `<div class="card"><h2>📝 Your drafts <small class="muted">(only you can see these, and you can still edit them)</small></h2><div class="skin-grid">${fs.drafts.map((k) => card(k, `${equipBtn(k)}<div class="row tight">${k.kind === 'pixel' ? `<a class="btn btn-ghost btn-sm" href="#/editor/${esc(k.id)}">✏️ Edit</a>` : ''}<button class="btn btn-ghost btn-sm" data-pub="${esc(k.id)}" data-name="${esc(k.name)}">🚀 Publish</button><button class="btn btn-ghost btn-sm" data-del="${esc(k.id)}" title="Delete draft">🗑️</button></div>`)).join('')}</div></div>` : ''}
+        <div class="maker-grid">
+          <div class="card studio">
+            <h2>🎨 Basic Maker <span class="price-chip">🪙 ${fs.fees.basic}</span></h2>
+            <p class="muted small">Pick a hair style, outfit and colors. Every move is animated for you.</p>
+            <div class="studio-body">
+              <div class="studio-preview"><canvas id="studioCv"></canvas></div>
+              <div class="studio-controls">
+                <label>Name <input id="sName" maxlength="20" placeholder="Fighter name"></label>
+                <div class="row tight"><label class="grow">Hair <select id="sHair">${['spiky', 'short', 'long', 'ponytail', 'mohawk', 'bald'].map((h) => `<option ${h === studio.hair ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
+                <label class="grow">Outfit <select id="sOutfit"><option value="gi">gi</option><option value="jacket">jacket</option><option value="tank">tank top</option></select></label></div>
+                <div class="swatches">${[['hair', 'Hair'], ['skin', 'Skin'], ['top', 'Top'], ['pants', 'Pants'], ['belt', 'Belt'], ['aura', 'Aura'], ['eyes', 'Eyes']].map(([k, l]) => `<label class="sw">${l}<input type="color" data-c="${k}" value="${studio.colors[k]}"></label>`).join('')}
+                  <label class="sw">Headband<span class="band-row"><input type="checkbox" id="sBandOn"><input type="color" id="sBand" value="#ffffff"></span></label></div>
+                <div class="row tight"><button class="btn btn-ghost btn-sm" id="sRandom">🎲 Randomize</button><button class="btn btn-primary" id="sCreate" ${fs.tokens < fs.fees.basic ? 'disabled' : ''}>Create for 🪙 ${fs.fees.basic}</button></div>
+                <div class="form-error" id="sErr"></div>
+              </div>
             </div>
           </div>
+          <div class="card pro-card">
+            <h2>✏️ Sprite Editor <span class="price-chip">🪙 ${fs.fees.pixel}</span></h2>
+            <p>Draw your <b>own fighter pixel by pixel</b>, like a mini Photoshop: pencil, fill, eyedropper, palette, undo, frames and onion skin.</p>
+            <ul class="muted small"><li>A guide walks you through each move (idle, punch, kick, hurt, blast, super, KO…) with a pose to trace</li><li>Add your own sound effects for 🪙 ${fs.fees.sfx} more</li><li>Designing is free and autosaved. You only pay when you save it as a skin.</li></ul>
+            <a class="btn btn-primary btn-lg" href="#/editor/new">Open the Sprite Editor</a>
+          </div>
         </div>
-        <div class="card"><h2>🛒 Marketplace</h2>${market.length ? `<div class="skin-grid">${market.map((k) => card(k, `<button class="btn btn-ghost btn-sm" data-buy="${esc(k.id)}" ${fs.tokens < fs.price ? 'disabled' : ''}>🪙 ${fs.price}</button>${A().me().is_admin ? `<button class="btn btn-ghost btn-sm" data-del="${esc(k.id)}" title="Remove (owner)">🗑️</button>` : ''}`)).join('')}</div>` : '<p class="muted">No player-made fighters yet. Be the first!</p>'}</div>
+        <div class="card"><h2>🛒 Marketplace</h2>${market.length ? `<div class="skin-grid">${market.map((k) => card(k, k.owned ? equipBtn(k) : `<button class="btn btn-primary btn-sm" data-buy="${esc(k.id)}" ${fs.tokens < k.price ? 'disabled' : ''}>🪙 ${k.price}</button>${A().me().is_admin ? `<button class="btn btn-ghost btn-sm" data-del="${esc(k.id)}" title="Remove (server owner)">🗑️</button>` : ''}`)).join('')}</div>` : '<p class="muted">No player-made fighters for sale yet. Be the first!</p>'}</div>
       </div>`;
     app.querySelectorAll('canvas[data-fs]').forEach((c) => { const k = all.find((s) => s.id === c.dataset.fs); if (k) Fighter.preview(c, k.data, { w: 56, h: 64 }); });
-    Fighter.preview($('#studioCv'), () => studio, { w: 64, h: 64, scale: 1 });
+    Fighter.preview($('#studioCv'), () => studio, { w: 64, h: 64 });
     const sync = () => {
       studio.hair = $('#sHair').value; studio.outfit = $('#sOutfit').value;
       app.querySelectorAll('[data-c]').forEach((i) => { studio.colors[i.dataset.c] = i.value; });
@@ -341,7 +367,7 @@ const MP = (() => {
     };
     $('#sCreate').onclick = async () => {
       sync();
-      try { await A().api('/fskins', { body: { name: $('#sName').value, data: studio } }); Sound.levelUp(); A().burst(); A().toast('🎉 Fighter created and equipped!'); A().refreshMe(); renderLocker(); }
+      try { await A().api('/fskins', { body: { kind: 'basic', name: $('#sName').value, data: studio } }); Sound.levelUp(); A().burst(); A().toast('🎉 Fighter created and equipped! Publish it from your drafts when you\'re ready.'); A().refreshMe(); renderLocker(); }
       catch (e) { Sound.wrong(); $('#sErr').textContent = e.message; }
     };
     app.querySelectorAll('[data-equip]').forEach((b) => b.onclick = async () => { await A().api(`/fskins/${b.dataset.equip}/equip`, { body: {} }); Sound.select(); renderLocker(); });
@@ -349,7 +375,23 @@ const MP = (() => {
       try { await A().api(`/fskins/${b.dataset.buy}/buy`, { body: {} }); Sound.levelUp(); A().toast('🛒 Bought and equipped!'); A().refreshMe(); renderLocker(); }
       catch (e) { Sound.wrong(); A().toast(e.message, 'bad'); }
     });
-    app.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Remove this skin from the marketplace?')) { await A().api(`/fskins/${b.dataset.del}`, { method: 'DELETE' }); renderLocker(); } });
+    app.querySelectorAll('[data-pub]').forEach((b) => b.onclick = () => publishDialog(b.dataset.pub, b.dataset.name, fs, () => renderLocker()));
+    app.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this skin?')) { await A().api(`/fskins/${b.dataset.del}`, { method: 'DELETE' }); renderLocker(); } });
+  }
+
+  function publishDialog(id, name, fs, done) {
+    const box = A().modal(`<h2>🚀 Publish "${esc(name)}"</h2>
+      <p>Set a price. You earn <b>${Math.round(fs.royalty * 100)}% of every sale</b> and keep your own copy.</p>
+      <label>Price <input type="range" id="pr" min="${fs.priceMin}" max="${fs.priceMax}" step="5" value="100"> <b id="prV">🪙 100</b></label>
+      <p class="muted small">You earn <b id="prE">🪙 ${Math.floor(100 * fs.royalty)}</b> per sale.</p>
+      <div class="fb bad"><b>⚠️ Publishing is permanent.</b> You won't be able to edit it after this, so buyers get exactly what they paid for.</div>
+      <div class="row"><button class="btn btn-ghost" data-close>Not yet</button><button class="btn btn-primary" id="doPub">Publish for 🪙 100</button></div>`);
+    const pr = $('#pr', box);
+    pr.oninput = () => { $('#prV', box).textContent = `🪙 ${pr.value}`; $('#prE', box).textContent = `🪙 ${Math.floor(pr.value * fs.royalty)}`; $('#doPub', box).textContent = `Publish for 🪙 ${pr.value}`; };
+    $('#doPub', box).onclick = async () => {
+      try { await A().api(`/fskins/${id}/publish`, { body: { price: Number(pr.value) } }); box.remove(); Sound.complete(); A().burst(); A().toast('🚀 Published to the marketplace!'); done(); }
+      catch (e) { Sound.wrong(); A().toast(e.message, 'bad'); }
+    };
   }
 
   function leaveViews() { if (view === 'match') { teardownKeys(); renderer?.stop(); renderer = null; } view = null; }

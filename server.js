@@ -7,7 +7,7 @@ import path from 'node:path';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './lib/db.js';
 import { aiConfig } from './lib/config.js';
 import { SKINS } from './lib/catalog.js';
-import { PRESETS, SKIN_PRICE, CREATOR_CUT, cleanSkin, ownsSkin, skinById, DAILY_PVP_TOKEN_CAP } from './lib/fskins.js';
+import { PRESETS, FEES, PRICE_MIN, PRICE_MAX, ROYALTY, cleanSkin, ownsSkin, skinById, DAILY_PVP_TOKEN_CAP } from './lib/fskins.js';
 import { attachRooms, isOnline } from './lib/rooms.js';
 import { aiEnabled, provider, modelLabel, testKey, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
 import { buildImportPrompt } from './lib/importPrompt.js';
@@ -21,7 +21,7 @@ const PORT = Number(process.env.PORT || 3000);
 const AI_CALLS_PER_HOUR = Number(process.env.AI_CALLS_PER_HOUR || 80);
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '2mb' })); // (pixel skins are ~60 KB)
 app.use(cookieParser());
 
 // ---------- security headers ----------
@@ -196,42 +196,78 @@ app.post('/api/trial-complete', auth, (req, res) => {
   res.json({ gems, firstPass, user, trialsPassed: trialsPassed(req.userId) });
 });
 
-// ---------- brawler: fighter skins marketplace ----------
-app.get('/api/fskins', auth, (req, res) => {
-  const u = getUser(req.userId);
-  const market = db.prepare(`SELECT s.id, s.name, s.data, s.sales, s.creator_id, u.username AS creator,
-      EXISTS(SELECT 1 FROM owned_fskins o WHERE o.user_id=? AND o.skin_id=s.id) AS owned
-    FROM fighter_skins s JOIN users u ON u.id=s.creator_id ORDER BY s.sales DESC, s.id DESC LIMIT 200`).all(req.userId)
-    .map((r) => ({ id: 'u' + r.id, name: r.name, data: JSON.parse(r.data), sales: r.sales, creator: r.creator, mine: r.creator_id === req.userId, owned: !!r.owned }));
-  res.json({ presets: PRESETS, market, tokens: u.tokens, equipped: u.fskin, price: SKIN_PRICE, cut: CREATOR_CUT, dailyCap: DAILY_PVP_TOKEN_CAP });
+// ---------- brawler: fighter skins (create → draft → publish at your price → market) ----------
+const skinRow = (r, userId) => ({
+  id: 'u' + r.id, name: r.name, kind: r.kind, data: JSON.parse(r.data), sales: r.sales, price: r.price, published: !!r.published,
+  creator: r.creator, mine: r.creator_id === userId, owned: !!r.owned,
 });
 
+app.get('/api/fskins', auth, (req, res) => {
+  const u = getUser(req.userId);
+  const rows = db.prepare(`SELECT s.*, u.username AS creator,
+      EXISTS(SELECT 1 FROM owned_fskins o WHERE o.user_id=? AND o.skin_id=s.id) AS owned
+    FROM fighter_skins s JOIN users u ON u.id=s.creator_id
+    WHERE s.published=1 OR s.creator_id=? ORDER BY s.published, s.sales DESC, s.id DESC LIMIT 300`).all(req.userId, req.userId).map((r) => skinRow(r, req.userId));
+  res.json({
+    presets: PRESETS, market: rows.filter((r) => r.published), drafts: rows.filter((r) => !r.published && r.mine),
+    tokens: u.tokens, equipped: u.fskin, fees: FEES, priceMin: PRICE_MIN, priceMax: PRICE_MAX, royalty: ROYALTY, dailyCap: DAILY_PVP_TOKEN_CAP,
+  });
+});
+
+function createFee(kind, data) { return FEES[kind] + (data.sfx ? FEES.sfx : 0); }
+
 app.post('/api/fskins', auth, (req, res) => {
+  const kind = req.body?.kind === 'pixel' ? 'pixel' : 'basic';
   let data;
-  try { data = cleanSkin(req.body?.data); } catch (e) { return res.status(400).json({ error: e.message }); }
+  try { data = cleanSkin(req.body?.data, kind); } catch (e) { return res.status(400).json({ error: e.message }); }
   const name = String(req.body?.name || '').trim().replace(/\s+/g, ' ').slice(0, 20);
   if (name.length < 2) return res.status(400).json({ error: 'Give your fighter a name (2–20 characters).' });
-  const u = getUser(req.userId);
-  if (u.tokens < SKIN_PRICE) return res.status(400).json({ error: `Creating a skin costs ${SKIN_PRICE} 🪙. You have ${u.tokens}. Win fights to earn more!` });
-  const id = Number(db.prepare('INSERT INTO fighter_skins (creator_id, name, data) VALUES (?, ?, ?)').run(req.userId, name, JSON.stringify(data)).lastInsertRowid);
+  const fee = createFee(kind, data), u = getUser(req.userId);
+  if (u.tokens < fee) return res.status(400).json({ error: `This costs ${fee} 🪙. You have ${u.tokens}. Win fights to earn more!` });
+  const id = Number(db.prepare('INSERT INTO fighter_skins (creator_id, name, data, kind, published, price) VALUES (?, ?, ?, ?, 0, 0)').run(req.userId, name, JSON.stringify(data), kind).lastInsertRowid);
   db.prepare('INSERT INTO owned_fskins (user_id, skin_id) VALUES (?, ?)').run(req.userId, id);
-  db.prepare('UPDATE users SET tokens=tokens-?, fskin=? WHERE id=?').run(SKIN_PRICE, 'u' + id, req.userId);
-  res.json({ id: 'u' + id, user: publicUser(getUser(req.userId)) });
+  db.prepare('UPDATE users SET tokens=tokens-?, fskin=? WHERE id=?').run(fee, 'u' + id, req.userId);
+  res.json({ id: 'u' + id, fee, user: publicUser(getUser(req.userId)) });
+});
+
+// Drafts can be edited freely until they're published. Adding sound effects later costs the sound fee.
+app.put('/api/fskins/:id', auth, (req, res) => {
+  const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=?').get(Number(m[1]));
+  if (!row || row.creator_id !== req.userId) return res.status(404).json({ error: 'Not your skin.' });
+  if (row.published) return res.status(400).json({ error: 'Published skins are locked and can\'t be edited.' });
+  let data;
+  try { data = cleanSkin(req.body?.data, row.kind); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const hadSfx = !!JSON.parse(row.data).sfx, extra = data.sfx && !hadSfx ? FEES.sfx : 0;
+  const u = getUser(req.userId);
+  if (u.tokens < extra) return res.status(400).json({ error: `Adding sound effects costs ${extra} 🪙.` });
+  const name = String(req.body?.name || row.name).trim().slice(0, 20) || row.name;
+  db.prepare('UPDATE fighter_skins SET name=?, data=? WHERE id=?').run(name, JSON.stringify(data), row.id);
+  if (extra) db.prepare('UPDATE users SET tokens=tokens-? WHERE id=?').run(extra, req.userId);
+  res.json({ ok: true, fee: extra, user: publicUser(getUser(req.userId)) });
+});
+
+app.post('/api/fskins/:id/publish', auth, (req, res) => {
+  const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=?').get(Number(m[1]));
+  if (!row || row.creator_id !== req.userId) return res.status(404).json({ error: 'Not your skin.' });
+  if (row.published) return res.status(400).json({ error: 'Already published.' });
+  const price = Math.round(Number(req.body?.price));
+  if (!(price >= PRICE_MIN && price <= PRICE_MAX)) return res.status(400).json({ error: `Price must be between ${PRICE_MIN} and ${PRICE_MAX} 🪙.` });
+  db.prepare('UPDATE fighter_skins SET published=1, price=? WHERE id=?').run(price, row.id);
+  res.json({ ok: true });
 });
 
 app.post('/api/fskins/:id/buy', auth, (req, res) => {
-  const skin = skinById(req.params.id);
-  if (!skin) return res.status(404).json({ error: 'Skin not found.' });
-  if (ownsSkin(req.userId, skin.id)) return res.json({ user: publicUser(getUser(req.userId)) });
+  const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=? AND published=1').get(Number(m[1]));
+  if (!row) return res.status(404).json({ error: 'Skin not found.' });
+  if (ownsSkin(req.userId, 'u' + row.id)) return res.json({ user: publicUser(getUser(req.userId)) });
   const u = getUser(req.userId);
-  if (u.tokens < SKIN_PRICE) return res.status(400).json({ error: `You need ${SKIN_PRICE - u.tokens} more 🪙.` });
-  const sid = Number(skin.id.slice(1));
-  const creator = db.prepare('SELECT creator_id FROM fighter_skins WHERE id=?').get(sid).creator_id;
-  db.prepare('INSERT INTO owned_fskins (user_id, skin_id) VALUES (?, ?)').run(req.userId, sid);
-  db.prepare('UPDATE users SET tokens=tokens-?, fskin=? WHERE id=?').run(SKIN_PRICE, skin.id, req.userId);
-  db.prepare('UPDATE fighter_skins SET sales=sales+1 WHERE id=?').run(sid);
-  if (creator !== req.userId) db.prepare('UPDATE users SET tokens=tokens+? WHERE id=?').run(CREATOR_CUT, creator);
-  res.json({ user: publicUser(getUser(req.userId)) });
+  if (u.tokens < row.price) return res.status(400).json({ error: `You need ${row.price - u.tokens} more 🪙.` });
+  const cut = Math.floor(row.price * ROYALTY);
+  db.prepare('INSERT INTO owned_fskins (user_id, skin_id) VALUES (?, ?)').run(req.userId, row.id);
+  db.prepare('UPDATE users SET tokens=tokens-?, fskin=? WHERE id=?').run(row.price, 'u' + row.id, req.userId);
+  db.prepare('UPDATE fighter_skins SET sales=sales+1 WHERE id=?').run(row.id);
+  if (row.creator_id !== req.userId) db.prepare('UPDATE users SET tokens=tokens+? WHERE id=?').run(cut, row.creator_id);
+  res.json({ user: publicUser(getUser(req.userId)), creatorEarned: cut });
 });
 
 app.post('/api/fskins/:id/equip', auth, (req, res) => {
@@ -240,11 +276,13 @@ app.post('/api/fskins/:id/equip', auth, (req, res) => {
   res.json({ user: publicUser(getUser(req.userId)) });
 });
 
+// Creators can delete drafts. Published skins stay (buyers own them) — only the server owner can remove one (moderation).
 app.delete('/api/fskins/:id', auth, (req, res) => {
-  const m = /^u(\d+)$/.exec(req.params.id); if (!m) return res.status(400).json({ error: 'Presets can\'t be deleted.' });
-  const row = db.prepare('SELECT creator_id FROM fighter_skins WHERE id=?').get(Number(m[1]));
+  const m = /^u(\d+)$/.exec(req.params.id); if (!m) return res.status(400).json({ error: 'Starter skins can\'t be deleted.' });
+  const row = db.prepare('SELECT creator_id, published FROM fighter_skins WHERE id=?').get(Number(m[1]));
   if (!row) return res.status(404).json({ error: 'Not found' });
-  if (row.creator_id !== req.userId && !getUser(req.userId).is_admin) return res.status(403).json({ error: 'Only the creator or the server owner can remove a skin.' });
+  const isAdmin = !!getUser(req.userId).is_admin;
+  if (!isAdmin && !(row.creator_id === req.userId && !row.published)) return res.status(403).json({ error: 'Published skins can only be removed by the server owner.' });
   db.prepare('DELETE FROM fighter_skins WHERE id=?').run(Number(m[1]));
   db.prepare("UPDATE users SET fskin='p1' WHERE fskin=?").run(req.params.id);
   res.json({ ok: true });

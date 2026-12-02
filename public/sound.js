@@ -73,6 +73,14 @@ const Sound = (() => {
 
   const api = {};
   for (const [k, f] of Object.entries(fx)) api[k] = (...a) => { if (!muted) try { f(...a); } catch {} };
+  // Custom sound effects made in the Sprite Editor's sound designer: { wave, from, to, len, vol }.
+  api.play = (spec) => {
+    if (muted || !spec) return;
+    try {
+      if (spec.wave === 'noise') noise(0, spec.len, spec.vol * 0.2);
+      else tone(spec.from, 0, spec.len, { type: spec.wave, vol: spec.vol * 0.25, slide: spec.to - spec.from });
+    } catch {}
+  };
   api.isMuted = () => muted;
   api.toggle = () => {
     muted = !muted;

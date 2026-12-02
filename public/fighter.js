@@ -59,6 +59,25 @@ const Fighter = (() => {
       case 'ko':
         if (y > 2) return P({ neck: [-8, -30], head: [-12, -34], fel: [-4, -38], fha: [0, -42], bel: [-12, -36], bha: [-16, -40], fkn: [8, -18], fft: [14, -22], bkn: [4, -14], bft: [10, -14] });
         return { hip: [0, -4], neck: [-14, -5], head: [-21, -6], fsh: [-12, -6], fel: [-8, -2], fha: [-3, -1], bsh: [-13, -5], bel: [-17, -2], bha: [-22, -1], fkn: [8, -6], fft: [16, -2], bkn: [7, -3], bft: [15, -1], lying: true };
+      case 'upper':
+        if (t < 3) return P({ hip: [0, -18], neck: [1, -33], head: [2, -40], fsh: [3, -31], bsh: [-1, -31], fel: [6, -24], fha: [8, -20], fkn: [9, -9], fft: [12, 0], bkn: [-7, -9], bft: [-11, 0] });
+        return P({ hip: [1, -24], neck: [3, -40], head: [4, -47], fsh: [5, -38], fel: [9, -47], fha: [10, -58], bel: [-5, -32], bha: [-1, -30], fkn: [6, -13], fft: [7, 0], bkn: [-3, -12], bft: [-8, 0] });
+      case 'sweep':
+        return P({ hip: [0, -12], neck: [-3, -26], head: [-4, -33], fsh: [-1, -25], bsh: [-5, -25], fel: [3, -15], fha: [6, -6], bel: [-8, -16], bha: [-11, -7], fkn: [12, -7], fft: [27, -2], bkn: [-6, -6], bft: [-4, 0] });
+      case 'rush':
+        return P({ hip: [2, -22], neck: [8, -35], head: [10, -41], fsh: [9, -34], fel: [18, -35], fha: [27, -35], bel: [0, -28], bha: [-6, -26], fkn: [10, -11], fft: [13, 0], bkn: [-6, -9], bft: [-13, -1] });
+      case 'tele': case 'getup':
+        return pose('super', 0, 0);
+      case 'dizzy': {
+        const w = Math.floor(t / 6) % 2 ? 2 : -2;
+        return P({ neck: [w, -36], head: [w * 1.5, -43], fel: [5, -27], fha: [6, -20], bel: [-4, -27], bha: [-3, -20] });
+      }
+      case 'launched':
+        return pose('hit', 0, 0);
+      case 'down':
+        return pose('ko', 0, 0);
+      case 'clash':
+        return pose('super', 30, 0);
       case 'win':
         return P({ fel: [6, -45], fha: [7, -54], bel: [-5, -29], bha: [0, -27], neck: [1, -39], head: [2, -46] });
       default:
@@ -81,8 +100,48 @@ const Fighter = (() => {
     outline(parts); fill(parts, c); fill(parts.filter((_, i) => i % 3 === 1), d);
   }
 
+  // ---------- custom pixel-sprite skins (drawn in the Sprite Editor) ----------
+  const PX = 56;
+  const FALLBACK = {
+    idle: ['idle'], walk: ['walk', 'idle'], punch: ['punch'], rush: ['punch'], upper: ['punch'], air: ['kick', 'punch'],
+    kick: ['kick'], sweep: ['kick'], jump: ['jump', 'idle'], block: ['block', 'idle'], blockstun: ['block', 'hurt'],
+    hit: ['hurt'], launched: ['hurt'], dizzy: ['hurt'], down: ['ko', 'hurt'], ko: ['ko', 'hurt'], getup: ['idle'],
+    blast: ['blast', 'punch'], tele: ['blast', 'idle'], super: ['super', 'blast', 'punch'], clash: ['super', 'blast', 'punch'], win: ['win', 'idle'],
+  };
+  const frameCache = new WeakMap();
+  function frameImg(d, anim, i) {
+    let m = frameCache.get(d); if (!m) { m = new Map(); frameCache.set(d, m); }
+    const key = anim + i; if (m.has(key)) return m.get(key);
+    const str = d.frames[anim][i], c = document.createElement('canvas'); c.width = c.height = PX;
+    const x = c.getContext('2d');
+    for (let k = 0; k < str.length; k++) { const ch = str[k]; if (ch === '.') continue; x.fillStyle = d.pal[parseInt(ch, 16)]; x.fillRect(k % PX, Math.floor(k / PX), 1, 1); }
+    m.set(key, c); return c;
+  }
+  function pickFrame(d, state, t) {
+    for (const a of FALLBACK[state] || ['idle']) {
+      const list = d.frames?.[a]; if (!list?.length) continue;
+      const loop = ['idle', 'walk', 'dizzy', 'win', 'block'].includes(state);
+      const i = loop ? Math.floor(t / 8) % list.length : Math.min(list.length - 1, Math.floor(t / 4));
+      return { img: frameImg(d, a, i), anim: a };
+    }
+    return null;
+  }
+  function drawPixelSkin(x, f, d, t) {
+    const fr = pickFrame(d, f.state, f.t || 0); if (!fr) return;
+    const ox = Math.round(f.x), oy = Math.round(FLOOR - (f.y || 0)), dir = f.face || 1;
+    x.fillStyle = '#0005'; x.fillRect(ox - 10, FLOOR - 1, 20, 2);
+    x.save(); x.translate(ox, oy);
+    if (dir < 0) x.scale(-1, 1);
+    // lying down without a KO drawing: tip the hurt frame over
+    if ((f.state === 'down' || f.state === 'ko') && fr.anim === 'hurt' && (f.y || 0) < 2) { x.rotate(-Math.PI / 2); x.translate(-6, 0); }
+    x.drawImage(fr.img, -PX / 2, -PX + 1);
+    x.restore();
+  }
+
   function drawFighter(x, f, skin, t, opts = {}) {
-    const s = skin?.data || skin || {}; const C = s.colors || {};
+    const s = skin?.data || skin || {};
+    if (s.kind === 'pixel') return drawPixelSkin(x, f, s, t);
+    const C = s.colors || {};
     if (!C.skin) return;
     const dir = f.face || 1, ox = Math.round(f.x), oy = Math.round(FLOOR - (f.y || 0));
     const p = pose(f.state, f.t || 0, f.y || 0);
@@ -150,6 +209,8 @@ const Fighter = (() => {
     for (let i = -8; i <= 8; i++) line(x, SW / 2 + i * 14, 108, SW / 2 + i * 34, SH, 1, '#0002');
   }
 
+  const auraOf = (skin) => skin?.data?.colors?.aura || skin?.data?.pal?.[1] || '#5fd3e8';
+
   // ---------- effects ----------
   function makeRenderer(canvas, { onEvent } = {}) {
     canvas.width = SW; canvas.height = SH;
@@ -171,7 +232,16 @@ const Fighter = (() => {
       if (e.type === 'round') st.ann = { text: `ROUND ${e.round}`, t: 0, col: '#ffffff' };
       if (e.type === 'fight') st.ann = { text: 'FIGHT!', t: 0, col: '#ffe14d' };
       if (e.type === 'time') st.ann = { text: 'TIME!', t: 0, col: '#ffffff' };
-      if (e.type === 'charge') st.fx.push({ k: 'charge', slot: e.slot, t: 0 });
+      if (e.type === 'charge') { st.fx.push({ k: 'charge', slot: e.slot, t: 0 }); const d = st.disp[e.slot]; if (d) st.fx.push({ k: 'text', x: d.x, y: FLOOR - d.y - 58, t: 0, text: `+${e.amount} ENERGY`, col: e.hard ? '#ffd23f' : '#6ff5c8' }); }
+      if (e.type === 'drain') { const d = st.disp[e.slot]; if (d) st.fx.push({ k: 'text', x: d.x, y: FLOOR - d.y - 58, t: 0, text: `${e.amount} ENERGY`, col: '#ff8a8a' }); }
+      if (e.type === 'exhausted') { st.ann = { text: 'OPENING!', t: 0, col: '#ff5f6d', small: true }; st.shake = Math.max(st.shake, 4); const d = st.disp[e.slot]; if (d) st.fx.push({ k: 'text', x: d.x, y: FLOOR - d.y - 62, t: 0, text: 'EXHAUSTED!', col: '#ff5f6d' }); }
+      if (e.type === 'recover') { const d = st.disp[e.slot]; if (d) st.fx.push({ k: 'text', x: d.x, y: FLOOR - d.y - 62, t: 0, text: 'RECOVERED!', col: '#6ff5c8' }); }
+      if (e.type === 'teleport') { const d = st.disp[e.slot]; st.fx.push({ k: 'after', x: d ? d.x : e.x, t: 0, slot: e.slot }); st.fx.push({ k: 'ring', x: e.x, y: FLOOR - 26, t: 0 }); if (d) d.x = e.x; }
+      if (e.type === 'wall') { st.shake = 9; st.flash = 2; st.fx.push({ k: 'spark', x: e.x < 128 ? 8 : 248, y: FLOOR - 30, t: 0, big: true, col: '#ffffff' }); st.fx.push({ k: 'text', x: e.x, y: FLOOR - 70, t: 0, text: 'WALL BOUNCE!', col: '#ffd23f' }); }
+      if (e.type === 'down') { st.shake = Math.max(st.shake, 4); st.fx.push({ k: 'dust', x: e.x, y: FLOOR, t: 0 }); }
+      if (e.type === 'clash-start') { st.ann = { text: 'MASH P!', t: 0, col: '#ffd23f', small: true }; st.flash = 4; }
+      if (e.type === 'clash-end') { st.flash = 8; st.shake = 10; }
+      if (e.type === 'cancel') { st.fx.push({ k: 'ring', x: e.x, y: FLOOR - e.y, t: 0 }); st.shake = 5; }
       onEvent?.(e);
     }
 
@@ -206,15 +276,16 @@ const Fighter = (() => {
         x.font = '6px PixelFont, monospace'; x.textBaseline = 'top'; x.fillStyle = '#fff';
         x.textAlign = left ? 'left' : 'right'; x.fillText((st.names[i] || '').toUpperCase().slice(0, 12), left ? bx : bx + bw, by + 10);
         for (let w = 0; w < 2; w++) { x.fillStyle = K; x.fillRect(left ? bx + bw - 6 - w * 7 : bx + 1 + w * 7, by + 10, 6, 6); x.fillStyle = w < f.w ? '#ffd23f' : '#4a4a5a'; x.fillRect(left ? bx + bw - 5 - w * 7 : bx + 2 + w * 7, by + 11, 4, 4); }
-        // Ki meter (bottom): 3 blast segments; full = SUPER
-        const mx = left ? 6 : SW - 6 - 70, my = SH - 11;
-        x.fillStyle = K; x.fillRect(mx - 1, my - 1, 72, 7);
-        x.fillStyle = '#2a2540'; x.fillRect(mx, my, 70, 5);
-        const full = f.m >= 100, pulse = Math.floor(st.t / 6) % 2;
-        x.fillStyle = full ? (pulse ? '#ffffff' : '#ffd23f') : '#5fd3e8'; x.fillRect(mx, my, Math.round(70 * f.m / 100), 5);
-        x.fillStyle = K; [34, 68].forEach((v) => x.fillRect(mx + Math.round(70 * v / 100), my, 1, 5));
-        x.fillStyle = '#fff'; x.font = '5px PixelFont, monospace'; x.textAlign = left ? 'left' : 'right';
-        x.fillText(full ? 'SUPER READY!' : 'KI', left ? mx : mx + 70, my - 7);
+        // ENERGY (bottom): every move costs energy; answer questions to refill. Ticks mark blast (20) and super (60).
+        const mx = left ? 6 : SW - 6 - 80, my = SH - 11;
+        x.fillStyle = K; x.fillRect(mx - 1, my - 1, 82, 7);
+        x.fillStyle = '#2a2540'; x.fillRect(mx, my, 80, 5);
+        const sup = f.en >= 60, low = f.en < 10, pulse = Math.floor(st.t / 6) % 2;
+        x.fillStyle = sup ? (pulse ? '#ffffff' : '#ffd23f') : low ? (pulse ? '#ff5f6d' : '#9e2335') : '#6ff5c8';
+        const ew = Math.round(80 * f.en / 100); x.fillRect(left ? mx : mx + 80 - ew, my, ew, 5);
+        x.fillStyle = K; [20, 60].forEach((v) => x.fillRect(left ? mx + Math.round(80 * v / 100) : mx + 80 - Math.round(80 * v / 100), my, 1, 5));
+        x.fillStyle = low ? '#ff8a8a' : '#fff'; x.font = '5px PixelFont, monospace'; x.textAlign = left ? 'left' : 'right';
+        x.fillText(sup ? `ENERGY ${f.en} · SUPER READY!` : low ? `ENERGY ${f.en} · LOW! ANSWER!` : `ENERGY ${f.en}`, left ? mx : mx + 80, my - 7);
       });
       // timer
       x.textAlign = 'center'; x.font = '10px PixelFont, monospace'; x.fillStyle = K; x.fillRect(SW / 2 - 11, 3, 22, 14);
@@ -234,17 +305,22 @@ const Fighter = (() => {
       // auras for fighters charging, with full meter, or doing a super
       snap.f.forEach((f, i) => {
         const d = st.disp[i]; const skin = st.skins[i]; if (!d || !skin) return;
-        const aura = skin.data.colors.aura;
-        if (f.m >= 100 || f.s === 'super' || f.s === 'blast') {
+        const aura = auraOf(skin);
+        if (f.en >= 60 || f.s === 'super' || f.s === 'blast' || f.s === 'clash') {
           for (let k = 0; k < 6; k++) { const ax = d.x + Math.round(Math.sin(st.t * 0.3 + k * 2) * 10), ay = FLOOR - d.y - ((st.t * 2 + k * 9) % 54); x.fillStyle = aura; x.fillRect(Math.round(ax), Math.round(ay), 2, 3); }
           x.globalAlpha = 0.25 + (Math.floor(st.t / 3) % 2) * 0.1; x.fillStyle = aura; x.fillRect(Math.round(d.x) - 12, FLOOR - Math.round(d.y) - 52, 24, 52); x.globalAlpha = 1;
         }
       });
-      snap.f.forEach((f, i) => { const d = st.disp[i]; if (d) drawFighter(x, { ...f, x: d.x, y: d.y, face: f.d, state: f.s, t: f.t }, st.skins[i], st.t); });
+      snap.f.forEach((f, i) => {
+        const d = st.disp[i]; if (!d) return;
+        if (f.s === 'tele' && f.t > 2 && f.t < 8 && st.t % 2) return; // teleport flicker
+        drawFighter(x, { ...f, x: d.x, y: d.y, face: f.d, state: f.s, t: f.t }, st.skins[i], st.t);
+        if (f.s === 'dizzy') for (let k = 0; k < 3; k++) { const ang = st.t * 0.2 + k * 2.1; x.fillStyle = '#ffd23f'; x.fillRect(Math.round(d.x + Math.cos(ang) * 9), Math.round(FLOOR - d.y - 54 + Math.sin(ang) * 3), 3, 3); }
+      });
       // super beams
       snap.f.forEach((f, i) => {
         if (f.s !== 'super' || f.t < 16 || f.t > 38) return;
-        const d = st.disp[i], col = st.skins[i].data.colors.aura, y0 = FLOOR - Math.round(d.y) - 30, x0 = Math.round(d.x) + f.d * 20;
+        const d = st.disp[i], col = auraOf(st.skins[i]), y0 = FLOOR - Math.round(d.y) - 30, x0 = Math.round(d.x) + f.d * 20;
         const w = f.d > 0 ? SW - x0 : x0, xs = f.d > 0 ? x0 : 0, th = 14 + (Math.floor(st.t / 2) % 2) * 3;
         x.fillStyle = col; x.fillRect(xs, y0 - th / 2, w, th);
         x.fillStyle = '#ffffff'; x.fillRect(xs, y0 - th / 4, w, th / 2);
@@ -252,7 +328,18 @@ const Fighter = (() => {
         for (let k = 0; k < 8; k++) { x.fillStyle = '#ffffffaa'; x.fillRect(xs + ((st.t * 9 + k * 37) % Math.max(1, w)), y0 - th / 2 - 4 + (k % 3) * 2, 6, 1); }
       });
       // energy blasts
-      snap.sh.forEach((s) => drawShot({ ...s, vx: snap.f[s.o].d }, st.skins[s.o]?.data.colors.aura || '#5fd3e8'));
+      snap.sh.forEach((s) => drawShot({ ...s, vx: snap.f[s.o].d }, auraOf(st.skins[s.o])));
+      // beam struggle: two beams meet; the meeting point moves toward whoever is mashing less
+      if (snap.cl) {
+        const [a, b] = st.disp, p = snap.cl.p, ratio = (p[0] + 1) / (p[0] + p[1] + 2);
+        const meet = Math.round(a.x + 20 + (b.x - a.x - 40) * ratio), y0 = FLOOR - 30, th = 12 + (st.t % 4 < 2 ? 3 : 0);
+        x.fillStyle = auraOf(st.skins[0]); x.fillRect(a.x + 20, y0 - th / 2, meet - a.x - 20, th);
+        x.fillStyle = auraOf(st.skins[1]); x.fillRect(meet, y0 - th / 2, b.x - 20 - meet, th);
+        x.fillStyle = '#ffffff'; x.fillRect(a.x + 20, y0 - th / 4, b.x - a.x - 40, th / 2);
+        for (let k = 0; k < 10; k++) { const ang = (st.t * 0.4 + k) % 6.28, r = 6 + (st.t + k * 3) % 12; x.fillRect(Math.round(meet + Math.cos(ang) * r), Math.round(y0 + Math.sin(ang) * r), 3, 3); }
+        x.font = '6px PixelFont, monospace'; x.textAlign = 'center'; x.fillStyle = '#fff'; x.fillText(`${p[0]}  vs  ${p[1]}`, SW / 2, 30);
+        st.shake = Math.max(st.shake, 2);
+      }
       // particles
       st.fx = st.fx.filter((p) => {
         p.t++;
@@ -264,11 +351,12 @@ const Fighter = (() => {
           return p.t < 9;
         }
         if (p.k === 'ring') { x.strokeStyle = '#ffffff'; x.lineWidth = 2; x.beginPath(); x.arc(p.x, p.y, p.t * 3, 0, 7); x.stroke(); return p.t < 12; }
+        if (p.k === 'after') { x.globalAlpha = 0.5 - p.t * 0.04; drawFighter(x, { x: p.x, y: 0, face: 1, state: 'tele', t: 0 }, st.skins[p.slot], st.t); x.globalAlpha = 1; return p.t < 12; }
         if (p.k === 'dust') { x.fillStyle = '#d8c8a888'; x.fillRect(p.x - 6 - p.t, p.y - 2, 4, 2); x.fillRect(p.x + 3 + p.t, p.y - 2, 4, 2); return p.t < 10; }
         if (p.k === 'text') { x.font = '7px PixelFont, monospace'; x.textAlign = 'center'; x.fillStyle = K; x.fillText(p.text, p.x + 1, p.y - p.t * 0.6 + 1); x.fillStyle = p.col; x.fillText(p.text, p.x, p.y - p.t * 0.6); return p.t < 30; }
         if (p.k === 'charge') {
           const d = st.disp[p.slot]; if (!d) return false;
-          x.strokeStyle = st.skins[p.slot]?.data.colors.aura || '#5fd3e8'; x.lineWidth = 2; x.beginPath(); x.arc(d.x, FLOOR - d.y - 26, 34 - p.t * 2, 0, 7); x.stroke();
+          x.strokeStyle = auraOf(st.skins[p.slot]); x.lineWidth = 2; x.beginPath(); x.arc(d.x, FLOOR - d.y - 26, 34 - p.t * 2, 0, 7); x.stroke();
           return p.t < 16;
         }
         return false;
@@ -277,7 +365,7 @@ const Fighter = (() => {
       // super cut-in: a band with speed lines and a big close-up of the fighter
       if (st.cut) {
         const c = st.cut; c.t++;
-        const col = st.skins[c.slot]?.data.colors.aura || '#ffd23f';
+        const col = auraOf(st.skins[c.slot]);
         x.fillStyle = '#000a'; x.fillRect(0, 0, SW, SH);
         x.fillStyle = col; x.fillRect(0, 44, SW, 50);
         for (let k = 0; k < 14; k++) { x.fillStyle = '#ffffff66'; x.fillRect(((k * 47 - c.t * 18) % SW + SW) % SW, 46 + (k * 7) % 46, 30, 1); }
@@ -293,11 +381,11 @@ const Fighter = (() => {
       if (st.ann) {
         const a = st.ann; a.t++;
         const sc = a.t < 6 ? 3 - a.t * 0.35 : 1;
-        x.save(); x.translate(SW / 2, SH / 2 - 10); x.scale(sc, sc);
-        x.font = '18px PixelFont, monospace'; x.textAlign = 'center'; x.textBaseline = 'middle';
+        x.save(); x.translate(SW / 2, SH / 2 + (a.small ? 18 : -10)); x.scale(sc, sc);
+        x.font = `${a.small ? 13 : 18}px PixelFont, monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
         x.fillStyle = K; x.fillText(a.text, 2, 2); x.fillStyle = a.col; x.fillText(a.text, 0, 0);
         x.restore();
-        if (a.t > 50) st.ann = null;
+        if (a.t > (a.small ? 30 : 50)) st.ann = null;
       }
       if (st.flash > 0) { x.fillStyle = '#ffffff'; x.globalAlpha = Math.min(1, st.flash / 6); x.fillRect(0, 0, SW, SH); x.globalAlpha = 1; st.flash--; }
       x.restore();
@@ -308,9 +396,10 @@ const Fighter = (() => {
       setPlayers(names, skins) {
         st.names = names; st.skins = skins.map((k) => k && { ...k, data: JSON.parse(JSON.stringify(k.data)) });
         // Same skin on both sides? Give player 2 an alternate color, like classic fighting games.
-        if (JSON.stringify(skins[0]?.data) === JSON.stringify(skins[1]?.data)) Object.assign(st.skins[1].data.colors, { top: '#e23b4a', pants: '#9e2335', belt: '#1b1a2e', band: st.skins[1].data.colors.band ? '#f4f4f4' : '', aura: '#ff8a2a' });
+        if (st.skins[1]?.data?.colors && JSON.stringify(skins[0]?.data) === JSON.stringify(skins[1]?.data)) Object.assign(st.skins[1].data.colors, { top: '#e23b4a', pants: '#9e2335', belt: '#1b1a2e', band: st.skins[1].data.colors.band ? '#f4f4f4' : '', aura: '#ff8a2a' });
       },
       setTheme(n) { st.theme = n; },
+      skin(i) { return st.skins[i]; },
       stop() { cancelAnimationFrame(st.raf); },
     };
   }

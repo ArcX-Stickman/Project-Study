@@ -839,6 +839,7 @@
       else if (parts[0] === 'study') await renderHome();
       else if (parts[0] === 'mp') await MP.renderLobby();
       else if (parts[0] === 'locker') await MP.renderLocker();
+      else if (parts[0] === 'editor') await Editor.open(app, parts[1] && parts[1] !== 'new' ? parts[1] : null);
       else if (parts[0] === 'course') await renderCourse(parts[1]);
       else if (parts[0] === 'unit') await renderUnit(parts[1]);
       else if (parts[0] === 'lesson') await renderLesson(parts[1], Number(parts[2]));
