@@ -138,7 +138,7 @@
         if (x.lockedChild) { Sound.wrong(); $('#authErr').textContent = 'Please ask a parent or guardian to help you sign up.'; return; }
         Object.assign(body, x);
       }
-      try { const r = await api('/' + mode, { body }); Sound.correct(); if (r.child) toast('👪 Account made! We emailed your parent so they can turn on more features.'); await boot(); }
+      try { const r = await api('/' + mode, { body }); Sound.correct(); if (r.child) { Kids.setLock(); toast('👪 Account made! We emailed your parent so they can turn on more features.'); } await boot(); }
       catch (err) { Sound.wrong(); const el = $('#authErr'); if (el) el.textContent = err.message; } // (a ban replaces the form with the suspension screen)
     };
   }

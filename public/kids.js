@@ -3,7 +3,12 @@
 const Kids = (() => {
   const esc = (s) => Render.esc(s ?? '');
   const $ = (s, r = document) => r.querySelector(s);
-  const LOCK = 'ps-agegate';
+  // After an under-13 account is CREATED on this device, signups from it stay in the kid flow for 24 hours,
+  // so a child can't just go back and pick an older year. (Only a finished sign-up sets this, never browsing the dropdowns.)
+  const LOCK = 'ps-agegate2', LOCK_MS = 24 * 3600e3;
+  try { localStorage.removeItem('ps-agegate'); } catch {} // old, too-eager version of the lock
+  const locked = () => { try { const t = Number(localStorage.getItem(LOCK)); return t > 0 && Date.now() - t < LOCK_MS; } catch { return false; } };
+  const setLock = () => { try { localStorage.setItem(LOCK, String(Date.now())); } catch {} };
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
   // ---------- neutral age gate (no default answer, no hint about the cutoff) ----------
@@ -23,16 +28,14 @@ const Kids = (() => {
   /** Shows the parent email box for under-13 birthdays. Once a device has said "under 13", it stays that way (like big games do). */
   function wireDob() {
     const update = () => {
-      const ym = dobValue(); let child = ym && ageOf(ym) < 13;
-      try { if (child) localStorage.setItem(LOCK, '1'); else if (ym && localStorage.getItem(LOCK)) child = true; } catch {}
+      const ym = dobValue(), child = !!ym && (ageOf(ym) < 13 || locked());
       $('#parentBox')?.classList.toggle('hidden', !child);
     };
     ['#dobM', '#dobY'].forEach((s) => $(s)?.addEventListener('change', update));
   }
   const signupExtras = () => {
-    const ym = dobValue(); let child = ym && ageOf(ym) < 13;
-    try { if (localStorage.getItem(LOCK)) child = true; } catch {}
-    return { birth_ym: ym, parent_email: child ? $('#parentEmail')?.value : undefined, lockedChild: child && ym && ageOf(ym) >= 13 };
+    const ym = dobValue(), realChild = !!ym && ageOf(ym) < 13, child = realChild || (!!ym && locked());
+    return { birth_ym: ym, parent_email: realChild ? $('#parentEmail')?.value : undefined, lockedChild: !realChild && child };
   };
 
   // ---------- one-time birthday prompt for accounts made before the age gate ----------
@@ -146,5 +149,5 @@ const Kids = (() => {
     </div>`;
   }
 
-  return { dobFields, wireDob, signupExtras, askBirthday, banner, wireBanner, parentDashboard, privacyPage };
+  return { setLock, dobFields, wireDob, signupExtras, askBirthday, banner, wireBanner, parentDashboard, privacyPage };
 })();
