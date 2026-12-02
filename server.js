@@ -7,6 +7,8 @@ import path from 'node:path';
 import { db, UPLOAD_DIR, getSetting, setSetting } from './lib/db.js';
 import { aiConfig } from './lib/config.js';
 import { SKINS } from './lib/catalog.js';
+import { PRESETS, SKIN_PRICE, CREATOR_CUT, cleanSkin, ownsSkin, skinById, DAILY_PVP_TOKEN_CAP } from './lib/fskins.js';
+import { attachRooms, isOnline } from './lib/rooms.js';
 import { aiEnabled, provider, modelLabel, testKey, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
 import { buildImportPrompt } from './lib/importPrompt.js';
 import { normalizePlan, extractJson } from './lib/normalize.js';
@@ -28,7 +30,7 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Content-Security-Policy', [
     "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://upload.wikimedia.org", "font-src 'self' data:", "connect-src 'self'",
+    "img-src 'self' data: blob: https://upload.wikimedia.org", "font-src 'self' data:", "connect-src 'self' ws: wss:",
     "worker-src blob:", "object-src 'none'", "frame-ancestors 'none'",
   ].join('; '));
   next();
@@ -67,7 +69,7 @@ function auth(req, res, next) {
   next();
 }
 
-const publicUser = (u) => ({ id: u.id, username: u.username, xp: u.xp, streak: u.streak, last_day: u.last_day, gems: u.gems, owned: JSON.parse(u.owned || '[]'), is_admin: !!u.is_admin });
+const publicUser = (u) => ({ id: u.id, username: u.username, xp: u.xp, streak: u.streak, last_day: u.last_day, gems: u.gems, owned: JSON.parse(u.owned || '[]'), is_admin: !!u.is_admin, tokens: u.tokens, fskin: u.fskin, fights_won: u.fights_won });
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id=?').get(id);
 const addGems = (id, n) => { if (n) db.prepare('UPDATE users SET gems=MAX(0, gems+?) WHERE id=?').run(n, id); };
 const trialsPassed = (id) => db.prepare("SELECT COUNT(*) n FROM trial_results WHERE user_id=? AND kind='mastery' AND best>0").get(id).n;
@@ -192,6 +194,107 @@ app.post('/api/trial-complete', auth, (req, res) => {
   addGems(req.userId, gems);
   const user = passed ? awardXp(req.userId, firstPass ? 100 : 25) : publicUser(getUser(req.userId));
   res.json({ gems, firstPass, user, trialsPassed: trialsPassed(req.userId) });
+});
+
+// ---------- brawler: fighter skins marketplace ----------
+app.get('/api/fskins', auth, (req, res) => {
+  const u = getUser(req.userId);
+  const market = db.prepare(`SELECT s.id, s.name, s.data, s.sales, s.creator_id, u.username AS creator,
+      EXISTS(SELECT 1 FROM owned_fskins o WHERE o.user_id=? AND o.skin_id=s.id) AS owned
+    FROM fighter_skins s JOIN users u ON u.id=s.creator_id ORDER BY s.sales DESC, s.id DESC LIMIT 200`).all(req.userId)
+    .map((r) => ({ id: 'u' + r.id, name: r.name, data: JSON.parse(r.data), sales: r.sales, creator: r.creator, mine: r.creator_id === req.userId, owned: !!r.owned }));
+  res.json({ presets: PRESETS, market, tokens: u.tokens, equipped: u.fskin, price: SKIN_PRICE, cut: CREATOR_CUT, dailyCap: DAILY_PVP_TOKEN_CAP });
+});
+
+app.post('/api/fskins', auth, (req, res) => {
+  let data;
+  try { data = cleanSkin(req.body?.data); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const name = String(req.body?.name || '').trim().replace(/\s+/g, ' ').slice(0, 20);
+  if (name.length < 2) return res.status(400).json({ error: 'Give your fighter a name (2–20 characters).' });
+  const u = getUser(req.userId);
+  if (u.tokens < SKIN_PRICE) return res.status(400).json({ error: `Creating a skin costs ${SKIN_PRICE} 🪙. You have ${u.tokens}. Win fights to earn more!` });
+  const id = Number(db.prepare('INSERT INTO fighter_skins (creator_id, name, data) VALUES (?, ?, ?)').run(req.userId, name, JSON.stringify(data)).lastInsertRowid);
+  db.prepare('INSERT INTO owned_fskins (user_id, skin_id) VALUES (?, ?)').run(req.userId, id);
+  db.prepare('UPDATE users SET tokens=tokens-?, fskin=? WHERE id=?').run(SKIN_PRICE, 'u' + id, req.userId);
+  res.json({ id: 'u' + id, user: publicUser(getUser(req.userId)) });
+});
+
+app.post('/api/fskins/:id/buy', auth, (req, res) => {
+  const skin = skinById(req.params.id);
+  if (!skin) return res.status(404).json({ error: 'Skin not found.' });
+  if (ownsSkin(req.userId, skin.id)) return res.json({ user: publicUser(getUser(req.userId)) });
+  const u = getUser(req.userId);
+  if (u.tokens < SKIN_PRICE) return res.status(400).json({ error: `You need ${SKIN_PRICE - u.tokens} more 🪙.` });
+  const sid = Number(skin.id.slice(1));
+  const creator = db.prepare('SELECT creator_id FROM fighter_skins WHERE id=?').get(sid).creator_id;
+  db.prepare('INSERT INTO owned_fskins (user_id, skin_id) VALUES (?, ?)').run(req.userId, sid);
+  db.prepare('UPDATE users SET tokens=tokens-?, fskin=? WHERE id=?').run(SKIN_PRICE, skin.id, req.userId);
+  db.prepare('UPDATE fighter_skins SET sales=sales+1 WHERE id=?').run(sid);
+  if (creator !== req.userId) db.prepare('UPDATE users SET tokens=tokens+? WHERE id=?').run(CREATOR_CUT, creator);
+  res.json({ user: publicUser(getUser(req.userId)) });
+});
+
+app.post('/api/fskins/:id/equip', auth, (req, res) => {
+  if (!skinById(req.params.id) || !ownsSkin(req.userId, req.params.id)) return res.status(400).json({ error: 'You don\'t own that skin.' });
+  db.prepare('UPDATE users SET fskin=? WHERE id=?').run(req.params.id, req.userId);
+  res.json({ user: publicUser(getUser(req.userId)) });
+});
+
+app.delete('/api/fskins/:id', auth, (req, res) => {
+  const m = /^u(\d+)$/.exec(req.params.id); if (!m) return res.status(400).json({ error: 'Presets can\'t be deleted.' });
+  const row = db.prepare('SELECT creator_id FROM fighter_skins WHERE id=?').get(Number(m[1]));
+  if (!row) return res.status(404).json({ error: 'Not found' });
+  if (row.creator_id !== req.userId && !getUser(req.userId).is_admin) return res.status(403).json({ error: 'Only the creator or the server owner can remove a skin.' });
+  db.prepare('DELETE FROM fighter_skins WHERE id=?').run(Number(m[1]));
+  db.prepare("UPDATE users SET fskin='p1' WHERE fskin=?").run(req.params.id);
+  res.json({ ok: true });
+});
+
+// ---------- friends (by username) ----------
+app.get('/api/friends', auth, (req, res) => {
+  const rows = db.prepare(`SELECT f.from_id, f.to_id, f.status, a.username AS from_name, b.username AS to_name
+    FROM friends f JOIN users a ON a.id=f.from_id JOIN users b ON b.id=f.to_id WHERE f.from_id=? OR f.to_id=?`).all(req.userId, req.userId);
+  const friends = [], incoming = [], outgoing = [];
+  for (const r of rows) {
+    const otherId = r.from_id === req.userId ? r.to_id : r.from_id, name = r.from_id === req.userId ? r.to_name : r.from_name;
+    const item = { id: otherId, name, online: isOnline(otherId) };
+    if (r.status === 'accepted') friends.push(item); else if (r.to_id === req.userId) incoming.push(item); else outgoing.push(item);
+  }
+  friends.sort((a, b) => b.online - a.online || a.name.localeCompare(b.name));
+  res.json({ friends, incoming, outgoing });
+});
+
+app.post('/api/friends/request', auth, (req, res) => {
+  const other = db.prepare('SELECT id, username FROM users WHERE username=?').get(String(req.body?.username || '').trim());
+  if (!other) return res.status(404).json({ error: 'No player with that username.' });
+  if (other.id === req.userId) return res.status(400).json({ error: 'That\'s you!' });
+  const existing = db.prepare('SELECT * FROM friends WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)').get(req.userId, other.id, other.id, req.userId);
+  if (existing?.status === 'accepted') return res.status(400).json({ error: `You're already friends with ${other.username}.` });
+  if (existing && existing.from_id === other.id) { // they already asked you: accept
+    db.prepare("UPDATE friends SET status='accepted' WHERE from_id=? AND to_id=?").run(other.id, req.userId);
+    return res.json({ ok: true, accepted: true });
+  }
+  if (!existing) db.prepare('INSERT INTO friends (from_id, to_id) VALUES (?, ?)').run(req.userId, other.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/respond', auth, (req, res) => {
+  const from = Number(req.body?.id);
+  if (req.body?.accept) db.prepare("UPDATE friends SET status='accepted' WHERE from_id=? AND to_id=?").run(from, req.userId);
+  else db.prepare('DELETE FROM friends WHERE from_id=? AND to_id=?').run(from, req.userId);
+  res.json({ ok: true });
+});
+
+app.delete('/api/friends/:id', auth, (req, res) => {
+  const o = Number(req.params.id);
+  db.prepare('DELETE FROM friends WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)').run(req.userId, o, o, req.userId);
+  res.json({ ok: true });
+});
+
+// Units the player can pick as the study topic for a room.
+app.get('/api/my-units', auth, (req, res) => {
+  res.json({ units: db.prepare(`SELECT u.id, u.title, c.name AS course, c.emoji FROM units u JOIN courses c ON c.id=u.course_id
+    WHERE u.user_id=? AND u.status='ready' ORDER BY u.created_at DESC`).all(req.userId) });
 });
 
 // ---------- courses & units ----------
@@ -501,8 +604,17 @@ app.get('/api/image', auth, async (req, res) => {
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 app.get('/{*splat}', (req, res) => res.sendFile(path.resolve('public/index.html')));
 
-app.listen(PORT, async () => {
+const httpServer = app.listen(PORT, async () => {
   console.log(`\n  📚 Project Study running at http://localhost:${PORT}`);
   if (aiEnabled()) console.log(`  🤖 AI: ${await modelLabel()}`);
   else console.log('  🧪 No AI key set — uploads create a sample unit. Free options: set GEMINI_API_KEY, or use "Import from a free chatbot" in the app.\n');
+});
+
+// Multiplayer: WebSocket rooms share the same port. The session cookie identifies the player.
+attachRooms(httpServer, (req) => {
+  const sid = /(?:^|;\s*)sid=([a-f0-9]{64})/.exec(req.headers.cookie || '')?.[1];
+  const sess = sid && db.prepare('SELECT user_id, expires_at FROM sessions WHERE token=?').get(sid);
+  if (!sess || sess.expires_at < Date.now()) return null;
+  const u = db.prepare('SELECT id, username FROM users WHERE id=?').get(sess.user_id);
+  return u ? { id: u.id, username: u.username } : null;
 });

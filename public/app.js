@@ -54,6 +54,7 @@
     hud.innerHTML = `
       <a href="#/" class="logo">📚 <span>Project Study</span></a>
       <div class="hud-right">
+        <a class="hud-tokens" href="#/locker" title="Tokens: win fights, buy fighter skins">🪙 ${me.tokens ?? 0}</a>
         <a class="hud-gems" href="#/armory" title="Gems — spend them in the Armory">💎 ${me.gems ?? 0}</a>
         <div class="hud-streak" title="Daily streak">🔥 ${me.streak}</div>
         <div class="hud-xp" title="${me.xp} XP total">
@@ -66,7 +67,7 @@
         <button class="icon-btn" id="logout" title="Log out">⎋</button>
       </div>`;
     $('#mute').onclick = () => { Sound.toggle(); renderHud(); Sound.click(); };
-    $('#logout').onclick = async () => { await api('/logout', { body: {} }); me = null; renderAuth(); };
+    $('#logout').onclick = async () => { await api('/logout', { body: {} }); me = null; MP.disconnect(); renderAuth(); };
   }
 
   // ---------- auth ----------
@@ -75,8 +76,8 @@
     app.innerHTML = `
       <div class="auth-wrap">
         <div class="auth-hero">
-          <div class="hero-emoji bounce">📚</div>
-          <h1>Project Study</h1>
+          <div class="title-logo small-logo"><span>PROJECT</span><span>STUDY</span></div>
+          <div class="title-by">by: Arjun Chodapaneedi</div>
           <p>Upload your class material. Claude turns it into a game-like practice unit that actually explains what you got wrong.</p>
         </div>
         <form class="card auth-card" id="authForm">
@@ -188,6 +189,7 @@
     const { courses } = await api('/courses');
     app.innerHTML = `
       <div class="page">
+        <a href="#/" class="back">← Title</a>
         <h1 class="greet">Hey ${esc(me.username)} 👋</h1>
         ${uploadWidget(courses)}
         <div class="section-head"><h2>Your classes</h2><button class="btn btn-ghost" id="newCourse">+ New class</button></div>
@@ -214,7 +216,7 @@
     const [{ course, units }, { courses }] = await Promise.all([api(`/courses/${id}`), api('/courses')]);
     app.innerHTML = `
       <div class="page">
-        <a href="#/" class="back">← All classes</a>
+        <a href="#/study" class="back">← All classes</a>
         <div class="course-head" style="--c:${esc(course.color)}">
           <span class="ch-emoji">${esc(course.emoji)}</span>
           <h1>${esc(course.name)}</h1>
@@ -238,7 +240,7 @@
       </div>`;
     wireUpload();
     $('#rename').onclick = async () => { const n = prompt('Rename class', course.name); if (n) { await api(`/courses/${id}`, { method: 'PATCH', body: { name: n } }); renderCourse(id); } };
-    $('#delCourse').onclick = async () => { if (confirm(`Delete "${course.name}" and all its units?`)) { await api(`/courses/${id}`, { method: 'DELETE' }); location.hash = '#/'; } };
+    $('#delCourse').onclick = async () => { if (confirm(`Delete "${course.name}" and all its units?`)) { await api(`/courses/${id}`, { method: 'DELETE' }); location.hash = '#/study'; } };
     app.querySelectorAll('[data-retry]').forEach((b) => b.onclick = () => retryUnit(b.dataset.retry));
     app.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this unit?')) { await api(`/units/${b.dataset.del}`, { method: 'DELETE' }); renderCourse(id); } });
   }
@@ -832,7 +834,11 @@
     const parts = h.split('/').filter(Boolean);
     window.scrollTo(0, 0);
     try {
-      if (!parts.length) await renderHome();
+      if (!(parts[0] === 'mp' || parts[0] === 'locker')) MP.leaveViews();
+      if (!parts.length) MP.renderTitle(app);
+      else if (parts[0] === 'study') await renderHome();
+      else if (parts[0] === 'mp') await MP.renderLobby();
+      else if (parts[0] === 'locker') await MP.renderLocker();
       else if (parts[0] === 'course') await renderCourse(parts[1]);
       else if (parts[0] === 'unit') await renderUnit(parts[1]);
       else if (parts[0] === 'lesson') await renderLesson(parts[1], Number(parts[2]));
@@ -845,8 +851,14 @@
     }
   }
 
+  // Helpers shared with mp.js (multiplayer, title screen, locker).
+  window.App = {
+    api, toast, modal, burst, updateUser, me: () => me,
+    refreshMe: async () => { try { const r = await api('/me'); updateUser(r.user); } catch {} },
+  };
+
   async function boot() {
-    try { const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); loadCatalog().catch(() => {}); } catch { me = null; }
+    try { const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); loadCatalog().catch(() => {}); MP.connect(); } catch { me = null; }
     route();
   }
 
