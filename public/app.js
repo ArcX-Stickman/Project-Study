@@ -150,12 +150,13 @@
     return `
       <div class="card upload-card">
         <h2>⬆️ Add class material</h2>
-        <p class="muted">Upload a test, review sheet, or notes (PDF). ${aiOn ? 'AI builds lessons + practice from it.' : '<b>AI is off:</b> "Build my unit" creates a sample unit. <a href="#/settings">Turn on free AI in ⚙️ Settings</a>, or use the free chatbot option below.'}</p>
+        <p class="muted">Add up to 10 files for one unit: PDFs, photos of worksheets or notes (JPG/PNG), or .txt files. ${aiOn ? 'AI builds lessons + practice from it.' : '<b>AI is off:</b> "Build my unit" creates a sample unit. <a href="#/settings">Turn on free AI in ⚙️ Settings</a>, or use the free chatbot option below.'}</p>
         <label class="dropzone" id="drop">
-          <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain" hidden>
+          <input type="file" id="file" accept="application/pdf,.pdf,.txt,text/plain,image/png,image/jpeg,image/webp,.jpg,.jpeg,.png,.webp" multiple hidden>
           <div class="dz-icon">📄</div>
-          <div id="dzText">Drop a PDF here or <u>browse</u></div>
+          <div id="dzText">Drop files here or <u>browse</u> <span class="muted small">(you can pick several)</span></div>
         </label>
+        <div class="file-list" id="fileList"></div>
         <details class="paste"><summary>…or paste notes / questions instead</summary><textarea id="paste" rows="5" placeholder="Paste your study guide, problems, vocab list…"></textarea></details>
         <div class="row">
           ${fixedCourseId ? `<input type="hidden" id="courseSel" value="${fixedCourseId}">` : `<label class="grow">Class<select id="courseSel"><option value="">✨ Let AI decide / create it</option>${opts}</select></label>`}
@@ -173,19 +174,41 @@
       const b = $('#sampleUnit'); if (b) b.onclick = async () => { const r = await api('/sample-unit', { body: {} }); Sound.complete(); location.hash = `#/unit/${r.unitId}`; };
       return;
     }
-    const show = () => { $('#dzText').innerHTML = file.files[0] ? `✅ <b>${esc(file.files[0].name)}</b>` : 'Drop a PDF here or <u>browse</u>'; };
-    file.onchange = () => { Sound.select(); show(); };
+    // A list of chosen files; picking or dropping more ADDS to it (up to 10, 15 MB total).
+    const MAX = 10, MAX_TOTAL = 15 * 1048576, OK = /^(application\/pdf|text\/plain|image\/(png|jpeg|webp))$/;
+    let chosen = [];
+    const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
+    const icon = (f) => (f.type.startsWith('image/') ? '🖼️' : f.type === 'text/plain' ? '📝' : '📄');
+    const show = () => {
+      const total = chosen.reduce((t, f) => t + f.size, 0);
+      $('#fileList').innerHTML = chosen.length ? `${chosen.map((f, i) => `<div class="file-chip">${icon(f)} <span>${esc(f.name)}</span><small class="muted">${mb(f.size)}</small><button class="icon-btn" data-rm="${i}" title="Remove">✕</button></div>`).join('')}
+        <div class="muted small ${total > MAX_TOTAL ? 'req' : ''}">${chosen.length}/${MAX} files · ${mb(total)} of 15 MB</div>` : '';
+      $('#dzText').innerHTML = chosen.length ? '➕ Drop or <u>browse</u> to add more' : 'Drop files here or <u>browse</u> <span class="muted small">(you can pick several)</span>';
+      $('#fileList').querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => { chosen.splice(Number(b.dataset.rm), 1); Sound.click(); show(); });
+    };
+    const add = (list) => {
+      const skipped = [];
+      for (const f of list) {
+        if (!OK.test(f.type)) { skipped.push(f.name); continue; }
+        if (chosen.length >= MAX) { toast(`Up to ${MAX} files per unit.`, 'bad'); break; }
+        if (!chosen.some((c) => c.name === f.name && c.size === f.size)) chosen.push(f);
+      }
+      if (skipped.length) toast(`Skipped (not a PDF, photo or .txt): ${skipped.join(', ')}`, 'bad');
+      Sound.select(); show();
+    };
+    file.onchange = () => { add([...file.files]); file.value = ''; };
     ['dragover', 'dragenter'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
-    drop.addEventListener('drop', (e) => { if (e.dataTransfer.files[0]) { file.files = e.dataTransfer.files; Sound.select(); show(); } });
+    drop.addEventListener('drop', (e) => { if (e.dataTransfer.files.length) add([...e.dataTransfer.files]); });
     $('#importBtn').onclick = () => openImport();
     $('#go').onclick = async () => {
       const fd = new FormData();
-      if (file.files[0]) fd.append('file', file.files[0]);
+      for (const f of chosen) fd.append('files', f);
       fd.append('text', $('#paste').value);
       fd.append('courseId', $('#courseSel').value);
       fd.append('unitTitle', $('#unitTitle').value);
-      if (aiOn && !file.files[0] && !$('#paste').value.trim()) { Sound.wrong(); toast('Add a PDF or paste some notes first.', 'bad'); return; }
+      if (aiOn && !chosen.length && !$('#paste').value.trim()) { Sound.wrong(); toast('Add some files or paste notes first.', 'bad'); return; }
+      if (chosen.reduce((t, f) => t + f.size, 0) > MAX_TOTAL) { Sound.wrong(); toast('Those files are over 15 MB together. Remove some or split them into two units.', 'bad'); return; }
       $('#go').disabled = true; $('#go').textContent = 'Uploading…'; Sound.whoosh();
       try { const r = await api('/upload', { body: fd }); location.hash = `#/building/${r.unitId}`; }
       catch (e) { Sound.wrong(); toast(e.message, 'bad'); $('#go').disabled = false; $('#go').textContent = 'Build my unit 🚀'; }

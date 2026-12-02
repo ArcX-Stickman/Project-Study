@@ -610,3 +610,6 @@ table.moves { width: 100%; border-collapse: collapse; margin: 10px 0; font-size:
 .agree { margin: 14px 0 6px; align-items: flex-start; } .agree input { margin-top: 4px; }
 .center-text { text-align: center; } pre.mail { white-space: pre-wrap; font-size: .85rem; background: var(--bg2); padding: 10px; border-radius: 10px; }
 .btn.disabled { opacity: .5; pointer-events: none; }
+.file-list { display: grid; gap: 6px; margin: -4px 0 12px; }
+.file-chip { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--bg2); }
+.file-chip span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }

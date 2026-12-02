@@ -389,7 +389,7 @@ app.patch('/api/courses/:id', auth, (req, res) => {
 });
 
 app.delete('/api/courses/:id', auth, (req, res) => {
-  for (const u of db.prepare('SELECT u.source_path FROM units u JOIN courses c ON c.id=u.course_id WHERE c.id=? AND c.user_id=?').all(req.params.id, req.userId)) deleteSource(u);
+  for (const u of db.prepare('SELECT u.source_path, u.source_mime, u.source_files FROM units u JOIN courses c ON c.id=u.course_id WHERE c.id=? AND c.user_id=?').all(req.params.id, req.userId)) deleteSource(u);
   db.prepare('DELETE FROM courses WHERE id=? AND user_id=?').run(req.params.id, req.userId);
   res.json({ ok: true });
 });
@@ -417,7 +417,7 @@ app.patch('/api/units/:id', auth, (req, res) => {
 });
 
 app.delete('/api/units/:id', auth, (req, res) => {
-  deleteSource(db.prepare('SELECT source_path FROM units WHERE id=? AND user_id=?').get(req.params.id, req.userId));
+  deleteSource(db.prepare('SELECT source_path, source_mime, source_files FROM units WHERE id=? AND user_id=?').get(req.params.id, req.userId));
   db.prepare('DELETE FROM units WHERE id=? AND user_id=?').run(req.params.id, req.userId);
   res.json({ ok: true });
 });
@@ -438,19 +438,43 @@ app.get('/api/units/:id', auth, (req, res) => {
 });
 
 // ---------- upload & generation ----------
+// Up to 10 files per unit: PDFs, plain-text notes, and photos of worksheets/notes.
+const MAX_FILES = 10, MAX_TOTAL = 15 * 1024 * 1024, MAX_IMAGE = 5 * 1024 * 1024; // AI providers' request limits
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const upload = multer({
   dest: UPLOAD_DIR,
-  limits: { fileSize: 25 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => cb(null, /pdf|text\/plain/.test(file.mimetype)),
+  limits: { fileSize: MAX_TOTAL, files: MAX_FILES },
+  fileFilter: (req, file, cb) => cb(null, file.mimetype === 'application/pdf' || file.mimetype === 'text/plain' || IMAGE_TYPES.includes(file.mimetype)),
+});
+/** Check each file really is what it says (by its first bytes) and that the total fits. */
+function checkFiles(files) {
+  let total = 0;
+  for (const f of files) {
+    const head = fs.readFileSync(f.path).subarray(0, 12);
+    total += f.size;
+    const ok = f.mimetype === 'application/pdf' ? head.toString('latin1', 0, 5) === '%PDF-'
+      : f.mimetype === 'image/png' ? head[0] === 0x89 && head.toString('latin1', 1, 4) === 'PNG'
+      : f.mimetype === 'image/jpeg' ? head[0] === 0xff && head[1] === 0xd8
+      : f.mimetype === 'image/webp' ? head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP'
+      : true;
+    if (!ok) return `"${f.originalname}" isn't a valid ${f.mimetype.split('/')[1].toUpperCase()} file.`;
+    if (IMAGE_TYPES.includes(f.mimetype) && f.size > MAX_IMAGE) return `"${f.originalname}" is over 5 MB. Take a smaller photo or crop it.`;
+  }
+  if (total > MAX_TOTAL) return `Those files add up to ${(total / 1048576).toFixed(1)} MB. The limit is 15 MB per unit, so split them into two units.`;
+  return null;
+}
+const uploadFiles = (req, res, next) => upload.fields([{ name: 'files', maxCount: MAX_FILES }, { name: 'file', maxCount: 1 }])(req, res, (err) => {
+  if (err) return res.status(400).json({ error: err.code === 'LIMIT_FILE_COUNT' ? `Up to ${MAX_FILES} files at a time.` : err.code === 'LIMIT_FILE_SIZE' ? 'A file is too big (15 MB max).' : err.message });
+  req.uploaded = [...(req.files?.files || []), ...(req.files?.file || [])];
+  next();
 });
 
-app.post('/api/upload', auth, gate('ai'), aiBudget, upload.single('file'), (req, res) => {
+app.post('/api/upload', auth, gate('ai'), aiBudget, uploadFiles, (req, res) => {
   const text = String(req.body?.text || '').slice(0, 200_000);
-  if (!req.file && !text.trim() && aiEnabled()) return res.status(400).json({ error: 'Upload a PDF or paste your notes.' });
-  if (req.file && req.file.mimetype === 'application/pdf') {
-    const head = fs.readFileSync(req.file.path).subarray(0, 5).toString();
-    if (head !== '%PDF-') { fs.rmSync(req.file.path, { force: true }); return res.status(400).json({ error: 'That file is not a valid PDF.' }); }
-  }
+  const files = req.uploaded;
+  if (!files.length && !text.trim() && aiEnabled()) return res.status(400).json({ error: 'Add some files or paste your notes.' });
+  const bad = checkFiles(files);
+  if (bad) { files.forEach((f) => fs.rmSync(f.path, { force: true })); return res.status(400).json({ error: bad }); }
 
   let courseId = Number(req.body?.courseId) || null;
   if (courseId && !db.prepare('SELECT 1 FROM courses WHERE id=? AND user_id=?').get(courseId, req.userId)) courseId = null;
@@ -460,10 +484,11 @@ app.post('/api/upload', auth, gate('ai'), aiBudget, upload.single('file'), (req,
   const autoCourse = !courseId;
   const placeCourse = courseId || Number(db.prepare('INSERT INTO courses (user_id, name, emoji, color) VALUES (?, ?, ?, ?)')
     .run(req.userId, 'Organizing…', '✨', COLORS[0]).lastInsertRowid);
-  const sourceName = req.file?.originalname?.slice(0, 120) || (text ? 'Pasted notes' : 'Demo');
-  const unitId = Number(db.prepare(`INSERT INTO units (course_id, user_id, title, status, source_name, source_path, source_mime, source_text, unit_hint)
-    VALUES (?, ?, ?, 'processing', ?, ?, ?, ?, ?)`)
-    .run(placeCourse, req.userId, unitHint || 'Building your unit…', sourceName, req.file?.path || null, req.file?.mimetype || null, text || null, unitHint).lastInsertRowid);
+  const sourceName = (files.length === 1 ? files[0].originalname : files.length ? `${files.length} files: ${files.map((f) => f.originalname).join(', ')}` : text ? 'Pasted notes' : 'Demo').slice(0, 160);
+  const sourceFiles = files.map((f) => ({ path: f.path, mime: f.mimetype, name: f.originalname.slice(0, 120) }));
+  const unitId = Number(db.prepare(`INSERT INTO units (course_id, user_id, title, status, source_name, source_files, source_text, unit_hint)
+    VALUES (?, ?, ?, 'processing', ?, ?, ?, ?)`)
+    .run(placeCourse, req.userId, unitHint || 'Building your unit…', sourceName, sourceFiles.length ? JSON.stringify(sourceFiles) : null, text || null, unitHint).lastInsertRowid);
   res.json({ unitId, courseId: placeCourse });
   runGeneration(unitId, req.userId, autoCourse);
 });
@@ -473,7 +498,7 @@ app.post('/api/units/:id/retry', auth, aiBudget, (req, res) => {
   const u = db.prepare('SELECT u.*, c.name AS course_name FROM units u JOIN courses c ON c.id=u.course_id WHERE u.id=? AND u.user_id=?').get(req.params.id, req.userId);
   if (!u) return res.status(404).json({ error: 'Not found' });
   if (u.status !== 'error') return res.status(400).json({ error: 'This unit is not in a failed state.' });
-  const hasSource = (u.source_path && fs.existsSync(u.source_path)) || u.source_text;
+  const hasSource = sourcesOf(u).some((f) => fs.existsSync(f.path)) || u.source_text;
   if (aiEnabled() && !hasSource) return res.status(410).json({ error: 'The original file for this unit was not saved. Delete it and upload the PDF again.' });
   db.prepare("UPDATE units SET status='processing', error=NULL WHERE id=?").run(u.id);
   const autoCourse = ['Unsorted', 'Organizing…'].includes(u.course_name);
@@ -482,9 +507,12 @@ app.post('/api/units/:id/retry', auth, aiBudget, (req, res) => {
   runGeneration(u.id, req.userId, autoCourse);
 });
 
-function deleteSource(unit) {
-  if (unit?.source_path) fs.rmSync(unit.source_path, { force: true });
+/** The uploaded files saved for a unit (new multi-file format, or the older single-file columns). */
+function sourcesOf(u) {
+  if (u?.source_files) { try { return JSON.parse(u.source_files); } catch { return []; } }
+  return u?.source_path ? [{ path: u.source_path, mime: u.source_mime, name: u.source_name }] : [];
 }
+function deleteSource(unit) { for (const f of sourcesOf(unit)) fs.rmSync(f.path, { force: true }); }
 
 async function runGeneration(unitId, userId, autoCourse) {
   const u = db.prepare('SELECT u.*, c.name AS course_name FROM units u JOIN courses c ON c.id=u.course_id WHERE u.id=?').get(unitId);
@@ -494,11 +522,14 @@ async function runGeneration(unitId, userId, autoCourse) {
       await new Promise((r) => setTimeout(r, 2500));
       plan = structuredClone(demoUnit);
     } else {
-      let pdfBase64 = null, fileText = '';
-      if (u.source_path && u.source_mime === 'application/pdf') pdfBase64 = fs.readFileSync(u.source_path).toString('base64');
-      else if (u.source_path) fileText = fs.readFileSync(u.source_path, 'utf8').slice(0, 200_000);
+      const files = [], texts = [];
+      for (const f of sourcesOf(u)) {
+        if (!fs.existsSync(f.path)) continue;
+        if (f.mime === 'text/plain') texts.push(`--- ${f.name} ---\n` + fs.readFileSync(f.path, 'utf8').slice(0, 100_000));
+        else files.push({ mime: f.mime, name: f.name, data: fs.readFileSync(f.path).toString('base64') });
+      }
       plan = await generateUnit({
-        pdfBase64, text: [fileText, u.source_text].filter(Boolean).join('\n\n'), filename: u.source_name,
+        files, text: [...texts, u.source_text].filter(Boolean).join('\n\n'),
         courseName: autoCourse ? null : u.course_name, unitHint: u.unit_hint,
       });
     }
@@ -518,7 +549,7 @@ async function runGeneration(unitId, userId, autoCourse) {
         db.prepare('UPDATE courses SET name=?, emoji=? WHERE id=?').run(plan.course_suggestion.slice(0, 60), (plan.course_emoji || '📘').slice(0, 4), u.course_id);
       }
     }
-    db.prepare(`UPDATE units SET title=?, status='ready', subject=?, summary=?, data=?, source_path=NULL, source_text=NULL WHERE id=?`)
+    db.prepare(`UPDATE units SET title=?, status='ready', subject=?, summary=?, data=?, source_path=NULL, source_files=NULL, source_text=NULL WHERE id=?`)
       .run(u.unit_hint || plan.unit_title, plan.subject, plan.summary, JSON.stringify(plan), unitId);
     deleteSource(u); // success: the original upload is no longer needed
   } catch (e) {
