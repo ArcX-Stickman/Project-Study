@@ -13,6 +13,7 @@
     const r = await fetch('/api' + path, init);
     const j = await r.json().catch(() => ({}));
     if (r.status === 401 && path !== '/login') { me = null; renderAuth(); throw new Error('Please log in.'); }
+    if (r.status === 403 && j.banned) { me = null; MP.disconnect(); renderBanned(j.error); throw new Error(j.error); }
     if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
     return j;
   }
@@ -62,12 +63,37 @@
           <div class="xpbar"><div style="width:${pct}%"></div></div>
           <small>${me.xp - lo}/${hi - lo}</small>
         </div>
+        ${me.is_admin ? '<a class="icon-btn" href="#/admin" title="Admin: reports & moderation">🛡️</a>' : ''}
         <a class="icon-btn" href="#/settings" title="Settings & AI setup">⚙️</a>
         <button class="icon-btn" id="mute" title="Sound">${Sound.isMuted() ? '🔇' : '🔊'}</button>
         <button class="icon-btn" id="logout" title="Log out">⎋</button>
       </div>`;
     $('#mute').onclick = () => { Sound.toggle(); renderHud(); Sound.click(); };
     $('#logout').onclick = async () => { await api('/logout', { body: {} }); me = null; MP.disconnect(); renderAuth(); };
+  }
+
+  // ---------- suspended / banned ----------
+  function renderBanned(msg) {
+    renderHud();
+    app.innerHTML = `<div class="page center"><div class="card banned-card"><div class="hero-emoji">🚫</div><h1>Account suspended</h1><p>${esc(msg)}</p>
+      <p class="muted small">If you think this is a mistake, talk to the person who runs this site.</p><button class="btn btn-ghost" id="toLogin">Back to login</button></div></div>`;
+    $('#toLogin').onclick = () => renderAuth();
+  }
+
+  // ---------- reporting (anyone) ----------
+  async function report(type, id, name) {
+    let reasons = ['Other'];
+    try { reasons = (await api('/report-reasons')).reasons; } catch {}
+    const m = modal(`<h2>⚑ Report ${type === 'skin' ? 'skin' : 'player'}: ${esc(name)}</h2>
+      <p class="muted small">Reports go to the moderator. False reports can get you in trouble too.</p>
+      <div class="report-reasons">${reasons.map((r, i) => `<label class="check"><input type="radio" name="rr" value="${esc(r)}" ${i === 0 ? 'checked' : ''}> ${esc(r)}</label>`).join('')}</div>
+      <label>Details <small class="muted">(optional)</small><textarea id="rDetails" rows="2" maxlength="500" placeholder="What happened?"></textarea></label>
+      <div class="form-error" id="rErr"></div>
+      <div class="row"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="rGo">Send report</button></div>`);
+    $('#rGo', m).onclick = async () => {
+      try { await api('/reports', { body: { type, id, reason: m.querySelector('input[name=rr]:checked').value, details: $('#rDetails', m).value } }); m.remove(); toast('⚑ Report sent. Thanks for keeping it fun for everyone.'); }
+      catch (e) { $('#rErr', m).textContent = e.message; }
+    };
   }
 
   // ---------- auth ----------
@@ -99,7 +125,7 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       try { await api('/' + mode, { body: { username: fd.get('username'), password: fd.get('password') } }); Sound.correct(); await boot(); }
-      catch (err) { Sound.wrong(); $('#authErr').textContent = err.message; }
+      catch (err) { Sound.wrong(); const el = $('#authErr'); if (el) el.textContent = err.message; } // (a ban replaces the form with the suspension screen)
     };
   }
 
@@ -846,6 +872,7 @@
       else if (parts[0] === 'building') renderBuilding(parts[1]);
       else if (parts[0] === 'settings') await renderSettings();
       else if (parts[0] === 'armory') await renderArmory();
+      else if (parts[0] === 'admin') await Admin.render(app);
       else location.hash = '#/';
     } catch (e) {
       if (me) app.innerHTML = `<div class="page center"><div class="card"><h2>Something went wrong</h2><p>${esc(e.message)}</p><a class="btn btn-primary" href="#/">Home</a></div></div>`;
@@ -854,12 +881,15 @@
 
   // Helpers shared with mp.js (multiplayer, title screen, locker).
   window.App = {
-    api, toast, modal, burst, updateUser, me: () => me,
+    api, toast, modal, burst, updateUser, report, me: () => me,
     refreshMe: async () => { try { const r = await api('/me'); updateUser(r.user); } catch {} },
   };
 
   async function boot() {
-    try { const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); loadCatalog().catch(() => {}); MP.connect(); } catch { me = null; }
+    try {
+      const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); loadCatalog().catch(() => {}); MP.connect();
+      if (r.notice) { const m = modal(`<h2>📣 Message from a moderator</h2><p>${esc(r.notice)}</p><div class="row"><button class="btn btn-primary" data-close>I understand</button></div>`); m.addEventListener('click', () => api('/notice/ack', { body: {} }).catch(() => {}), { once: true }); }
+    } catch { if (!me) return; me = null; }
     route();
   }
 

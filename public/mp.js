@@ -24,6 +24,7 @@ const MP = (() => {
 
   function onMessage(m) {
     if (m.t === 'hello') me = m.you;
+    if (m.t === 'kicked') { A().refreshMe(); } // the next request shows the suspension screen
     if (m.t === 'invite') {
       Sound.encounter();
       const box = A().modal(`<h2>⚔️ Battle invite</h2><p><b>${esc(m.from)}</b> invited you to study <b>${esc(m.title)}</b> and fight.</p><div class="row"><button class="btn btn-ghost" data-close>Not now</button><button class="btn btn-primary" id="joinInv">Join room ${esc(m.code)}</button></div>`);
@@ -173,7 +174,7 @@ const MP = (() => {
             <h2>Fighters in this room (${room.members.length}/8)</h2>
             <div class="member-list">${room.members.map((m) => `
               <div class="member"><canvas data-skin="${m.id}"></canvas><div class="grow"><b>${esc(m.name)}</b>${m.id === room.host ? ' <span class="tag">host</span>' : ''}<small class="muted">${m.won} wins</small></div>
-              ${m.id === myId ? '<span class="muted small">you</span>' : `<button class="btn btn-primary btn-sm" data-ch="${m.id}" ${room.match ? 'disabled' : ''}>🥊 Challenge</button>`}</div>`).join('')}</div>
+              ${m.id === myId ? '<span class="muted small">you</span>' : `<button class="btn btn-primary btn-sm" data-ch="${m.id}" ${room.match ? 'disabled' : ''}>🥊 Challenge</button><button class="btn btn-ghost btn-sm report-btn" data-report-user="${m.id}" data-name="${esc(m.name)}" title="Report player">⚑</button>`}</div>`).join('')}</div>
             <button class="btn btn-ghost" id="roomCpu" ${room.match ? 'disabled' : ''}>🤖 Fight the CPU</button>
           </div>
           <div class="card"><h2>📖 Study while you wait</h2><div id="qBox"></div></div>
@@ -184,6 +185,7 @@ const MP = (() => {
     $('#copyCode').onclick = async () => { try { await navigator.clipboard.writeText(room.code); A().toast('📋 Code copied: ' + room.code); } catch { A().toast('Code: ' + room.code); } };
     $('#leaveRoom').onclick = () => { send({ t: 'leave' }); room = null; renderLobby(); };
     $('#roomCpu').onclick = () => send({ t: 'challenge', to: 'cpu' });
+    app.querySelectorAll('[data-report-user]').forEach((b) => b.onclick = () => A().report('user', Number(b.dataset.reportUser), b.dataset.name));
     app.querySelectorAll('[data-ch]').forEach((b) => b.onclick = () => { Sound.click(); send({ t: 'challenge', to: Number(b.dataset.ch) }); });
     if ($('#watch')) $('#watch').onclick = () => { match = { ids: room.match.ids, names: room.match.names, skins: room.match.skins, you: -1 }; renderMatch(); };
     drawQuestion(); loadFriends();
@@ -218,6 +220,7 @@ const MP = (() => {
       </div>`;
     renderer = Fighter.makeRenderer($('#stage'), { onEvent: fightSound });
     renderer.setPlayers(match.names, match.skins);
+    match.skins.forEach((k) => Object.values(k?.data?.sfx || {}).forEach((x) => Sound.preload(x)));
     renderer.setTheme(Math.floor(Math.random() * 2));
     $('#backRoom').onclick = () => { teardownKeys(); renderer?.stop(); renderer = null; match = null; renderRoom(); };
     drawQuestion();
@@ -298,20 +301,27 @@ const MP = (() => {
       ${m.why === 'forfeit' ? '<div class="muted">(opponent left)</div>' : ''}
       ${mine != null ? `<div class="end-tokens">${mine ? `+${mine} 🪙` : 'Daily token limit reached (no tokens this time)'}</div>` : ''}
       <div class="end-stats"><div><b>${esc(m.names[0])}</b><small>📖 ${stat(m.stats[0])}</small></div><div><b>${esc(m.names[1])}</b><small>📖 ${stat(m.stats[1])}</small></div></div>
-      <div class="row center-row">${match?.you >= 0 ? `<button class="btn btn-primary" id="rematch">🔁 Rematch</button>` : ''}<button class="btn btn-ghost" id="toRoom">Back to room</button></div>
+      <div class="row center-row">${match?.you >= 0 ? `<button class="btn btn-primary" id="rematch">🔁 Rematch</button>` : ''}<button class="btn btn-ghost" id="toRoom">Back to room</button>${match?.you >= 0 && !m.cpu ? '<button class="btn btn-ghost btn-sm" id="repOpp">⚑ Report</button>' : ''}</div>
     </div>`;
     A().refreshMe();
     const other = match && match.you >= 0 ? m.ids[1 - match.you] : null;
     if ($('#rematch')) $('#rematch').onclick = () => { send({ t: 'challenge', to: other === 'cpu' ? 'cpu' : other }); A().toast(other === 'cpu' ? 'Rematch!' : 'Rematch request sent!'); };
     $('#toRoom').onclick = () => { renderer?.stop(); renderer = null; match = null; renderRoom(); };
+    if ($('#repOpp')) $('#repOpp').onclick = () => A().report('user', other, m.names[1 - match.you]);
   }
 
   // ---------- Fighter Locker: your fighters, two makers, drafts, marketplace ----------
+  let sortBy = 'sales';
   async function renderLocker() {
     view = 'locker';
     const app = $('#app'); const fs = await A().api('/fskins');
     const all = [...fs.presets.map((p) => ({ ...p, owned: true, preset: true })), ...fs.market, ...fs.drafts];
-    const owned = all.filter((k) => k.owned && (k.preset || k.published)), market = fs.market.filter((k) => !k.mine);
+    const owned = all.filter((k) => k.owned && (k.preset || k.published)), market = fs.market.filter((k) => !k.mine && k.listed);
+    // 🔥 best sellers on top, then the full market in the chosen order
+    const best = [...market].filter((k) => k.sales > 0).sort((a, b) => b.sales - a.sales).slice(0, 5);
+    const sorters = { sales: (a, b) => b.sales - a.sales, new: (a, b) => Number(b.id.slice(1)) - Number(a.id.slice(1)), low: (a, b) => a.price - b.price, high: (a, b) => b.price - a.price };
+    const sorted = [...market].sort(sorters[sortBy] || sorters.sales);
+    const marketAction = (k) => `${k.owned ? equipBtn(k) : `<button class="btn btn-primary btn-sm" data-buy="${esc(k.id)}" ${fs.tokens < k.price ? 'disabled' : ''}>🪙 ${k.price}</button>`}<button class="btn btn-ghost btn-sm report-btn" data-report-skin="${esc(k.id)}" data-name="${esc(k.name)}" title="Report this skin">⚑</button>`;
     const studio = { hair: 'spiky', outfit: 'gi', colors: { hair: '#2fa8ff', skin: '#f2c19a', top: '#e23b4a', pants: '#1b1a2e', belt: '#ffd23f', band: '', aura: '#5fd3e8', eyes: '#1b1a2e' } };
     const tag = (k) => k.kind === 'pixel' ? '<span class="tag px-tag">✏️ hand-drawn</span>' : '';
     const card = (k, action) => `<div class="skin-card ${k.id === fs.equipped ? 'on' : ''}"><canvas data-fs="${esc(k.id)}"></canvas><b>${esc(k.name)}</b>${tag(k)}${k.creator ? `<small class="muted">by ${esc(k.creator)}${k.sales ? ` · ${k.sales} sold` : ''}</small>` : '<small class="muted">starter</small>'}${action}</div>`;
@@ -347,7 +357,10 @@ const MP = (() => {
             <a class="btn btn-primary btn-lg" href="#/editor/new">Open the Sprite Editor</a>
           </div>
         </div>
-        <div class="card"><h2>🛒 Marketplace</h2>${market.length ? `<div class="skin-grid">${market.map((k) => card(k, k.owned ? equipBtn(k) : `<button class="btn btn-primary btn-sm" data-buy="${esc(k.id)}" ${fs.tokens < k.price ? 'disabled' : ''}>🪙 ${k.price}</button>${A().me().is_admin ? `<button class="btn btn-ghost btn-sm" data-del="${esc(k.id)}" title="Remove (server owner)">🗑️</button>` : ''}`)).join('')}</div>` : '<p class="muted">No player-made fighters for sale yet. Be the first!</p>'}</div>
+        ${best.length ? `<div class="card best-sellers"><h2>🔥 Best sellers</h2><div class="skin-grid">${best.map((k, i) => `<div class="rank-wrap"><span class="rank r${i + 1}">${['🥇', '🥈', '🥉'][i] || '#' + (i + 1)}</span>${card(k, marketAction(k))}</div>`).join('')}</div></div>` : ''}
+        <div class="card"><div class="market-head"><h2>🛒 Marketplace</h2>
+          <select id="mSort">${[['sales', 'Best selling'], ['new', 'Newest'], ['low', 'Price: low → high'], ['high', 'Price: high → low']].map(([v, l]) => `<option value="${v}" ${sortBy === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+          ${sorted.length ? `<div class="skin-grid">${sorted.map((k) => card(k, marketAction(k))).join('')}</div>` : '<p class="muted">No player-made fighters for sale yet. Be the first!</p>'}</div>
       </div>`;
     app.querySelectorAll('canvas[data-fs]').forEach((c) => { const k = all.find((s) => s.id === c.dataset.fs); if (k) Fighter.preview(c, k.data, { w: 56, h: 64 }); });
     Fighter.preview($('#studioCv'), () => studio, { w: 64, h: 64 });
@@ -375,6 +388,8 @@ const MP = (() => {
       try { await A().api(`/fskins/${b.dataset.buy}/buy`, { body: {} }); Sound.levelUp(); A().toast('🛒 Bought and equipped!'); A().refreshMe(); renderLocker(); }
       catch (e) { Sound.wrong(); A().toast(e.message, 'bad'); }
     });
+    $('#mSort').onchange = (e) => { sortBy = e.target.value; renderLocker(); };
+    app.querySelectorAll('[data-report-skin]').forEach((b) => b.onclick = () => A().report('skin', b.dataset.reportSkin, b.dataset.name));
     app.querySelectorAll('[data-pub]').forEach((b) => b.onclick = () => publishDialog(b.dataset.pub, b.dataset.name, fs, () => renderLocker()));
     app.querySelectorAll('[data-del]').forEach((b) => b.onclick = async () => { if (confirm('Delete this skin?')) { await A().api(`/fskins/${b.dataset.del}`, { method: 'DELETE' }); renderLocker(); } });
   }

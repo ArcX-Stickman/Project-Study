@@ -8,7 +8,8 @@ import { db, UPLOAD_DIR, getSetting, setSetting } from './lib/db.js';
 import { aiConfig } from './lib/config.js';
 import { SKINS } from './lib/catalog.js';
 import { PRESETS, FEES, PRICE_MIN, PRICE_MAX, ROYALTY, cleanSkin, ownsSkin, skinById, DAILY_PVP_TOKEN_CAP } from './lib/fskins.js';
-import { attachRooms, isOnline } from './lib/rooms.js';
+import { attachRooms, isOnline, kickUser } from './lib/rooms.js';
+import { registerModeration, activeBan, banMessage } from './lib/moderation.js';
 import { aiEnabled, provider, modelLabel, testKey, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
 import { buildImportPrompt } from './lib/importPrompt.js';
 import { normalizePlan, extractJson } from './lib/normalize.js';
@@ -66,6 +67,8 @@ function auth(req, res, next) {
   const s = req.cookies.sid && db.prepare('SELECT user_id, expires_at FROM sessions WHERE token=?').get(req.cookies.sid);
   if (!s || s.expires_at < Date.now()) return res.status(401).json({ error: 'Please log in.' });
   req.userId = s.user_id;
+  const ban = activeBan(db.prepare('SELECT banned_until, ban_reason FROM users WHERE id=?').get(s.user_id));
+  if (ban) { db.prepare('DELETE FROM sessions WHERE user_id=?').run(s.user_id); res.clearCookie('sid'); return res.status(403).json({ error: banMessage(ban), banned: true }); }
   next();
 }
 
@@ -91,6 +94,8 @@ app.post('/api/login', (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE username=?').get(String(username || ''));
   const ok = u && crypto.timingSafeEqual(Buffer.from(hash(String(password || ''), u.salt), 'hex'), Buffer.from(u.pass_hash, 'hex'));
   if (!ok) return res.status(401).json({ error: 'Wrong username or password.' });
+  const ban = activeBan(u);
+  if (ban) return res.status(403).json({ error: banMessage(ban), banned: true });
   startSession(res, u.id);
   res.json({ ok: true });
 });
@@ -103,7 +108,7 @@ app.post('/api/logout', (req, res) => {
 
 app.get('/api/me', auth, async (req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
-  res.json({ user: publicUser(u), ai: aiEnabled(), provider: provider() || null, model: await modelLabel().catch(() => null) });
+  res.json({ user: publicUser(u), notice: u.notice || null, ai: aiEnabled(), provider: provider() || null, model: await modelLabel().catch(() => null) });
 });
 
 // ---------- AI rate limiting (protects your API bill) ----------
@@ -198,7 +203,7 @@ app.post('/api/trial-complete', auth, (req, res) => {
 
 // ---------- brawler: fighter skins (create → draft → publish at your price → market) ----------
 const skinRow = (r, userId) => ({
-  id: 'u' + r.id, name: r.name, kind: r.kind, data: JSON.parse(r.data), sales: r.sales, price: r.price, published: !!r.published,
+  id: 'u' + r.id, name: r.name, kind: r.kind, data: JSON.parse(r.data), sales: r.sales, price: r.price, published: !!r.published, listed: !!r.listed, banned: !!r.banned, created: r.created_at,
   creator: r.creator, mine: r.creator_id === userId, owned: !!r.owned,
 });
 
@@ -207,9 +212,9 @@ app.get('/api/fskins', auth, (req, res) => {
   const rows = db.prepare(`SELECT s.*, u.username AS creator,
       EXISTS(SELECT 1 FROM owned_fskins o WHERE o.user_id=? AND o.skin_id=s.id) AS owned
     FROM fighter_skins s JOIN users u ON u.id=s.creator_id
-    WHERE s.published=1 OR s.creator_id=? ORDER BY s.published, s.sales DESC, s.id DESC LIMIT 300`).all(req.userId, req.userId).map((r) => skinRow(r, req.userId));
+    WHERE s.banned=0 AND (s.published=1 OR s.creator_id=?) ORDER BY s.published, s.sales DESC, s.id DESC LIMIT 400`).all(req.userId, req.userId).map((r) => skinRow(r, req.userId));
   res.json({
-    presets: PRESETS, market: rows.filter((r) => r.published), drafts: rows.filter((r) => !r.published && r.mine),
+    presets: PRESETS, market: rows.filter((r) => r.published && (r.listed || r.owned)), drafts: rows.filter((r) => !r.published && r.mine),
     tokens: u.tokens, equipped: u.fskin, fees: FEES, priceMin: PRICE_MIN, priceMax: PRICE_MAX, royalty: ROYALTY, dailyCap: DAILY_PVP_TOKEN_CAP,
   });
 });
@@ -252,13 +257,14 @@ app.post('/api/fskins/:id/publish', auth, (req, res) => {
   if (row.published) return res.status(400).json({ error: 'Already published.' });
   const price = Math.round(Number(req.body?.price));
   if (!(price >= PRICE_MIN && price <= PRICE_MAX)) return res.status(400).json({ error: `Price must be between ${PRICE_MIN} and ${PRICE_MAX} 🪙.` });
-  db.prepare('UPDATE fighter_skins SET published=1, price=? WHERE id=?').run(price, row.id);
+  if (row.banned) return res.status(400).json({ error: 'This skin was banned by a moderator.' });
+  db.prepare('UPDATE fighter_skins SET published=1, listed=1, price=? WHERE id=?').run(price, row.id);
   res.json({ ok: true });
 });
 
 app.post('/api/fskins/:id/buy', auth, (req, res) => {
-  const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=? AND published=1').get(Number(m[1]));
-  if (!row) return res.status(404).json({ error: 'Skin not found.' });
+  const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=? AND published=1 AND listed=1 AND banned=0').get(Number(m[1]));
+  if (!row) return res.status(404).json({ error: 'That skin is no longer for sale.' });
   if (ownsSkin(req.userId, 'u' + row.id)) return res.json({ user: publicUser(getUser(req.userId)) });
   const u = getUser(req.userId);
   if (u.tokens < row.price) return res.status(400).json({ error: `You need ${row.price - u.tokens} more 🪙.` });
@@ -334,6 +340,8 @@ app.get('/api/my-units', auth, (req, res) => {
   res.json({ units: db.prepare(`SELECT u.id, u.title, c.name AS course, c.emoji FROM units u JOIN courses c ON c.id=u.course_id
     WHERE u.user_id=? AND u.status='ready' ORDER BY u.created_at DESC`).all(req.userId) });
 });
+
+registerModeration(app, { auth, getUser, kickUser });
 
 // ---------- courses & units ----------
 const COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#fdcb6e', '#e84393', '#00cec9', '#d63031'];
@@ -653,6 +661,6 @@ attachRooms(httpServer, (req) => {
   const sid = /(?:^|;\s*)sid=([a-f0-9]{64})/.exec(req.headers.cookie || '')?.[1];
   const sess = sid && db.prepare('SELECT user_id, expires_at FROM sessions WHERE token=?').get(sid);
   if (!sess || sess.expires_at < Date.now()) return null;
-  const u = db.prepare('SELECT id, username FROM users WHERE id=?').get(sess.user_id);
-  return u ? { id: u.id, username: u.username } : null;
+  const u = db.prepare('SELECT id, username, banned_until, ban_reason FROM users WHERE id=?').get(sess.user_id);
+  return u && !activeBan(u) ? { id: u.id, username: u.username } : null;
 });

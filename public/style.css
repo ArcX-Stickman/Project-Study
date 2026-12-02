@@ -575,3 +575,27 @@ table.moves { width: 100%; border-collapse: collapse; margin: 10px 0; font-size:
 .ed-previews { display: flex; gap: 10px; } .ed-previews div { display: flex; flex-direction: column; align-items: center; }
 .ed-previews canvas { width: 112px; height: 112px; image-rendering: pixelated; background: #2b2740; border-radius: 8px; }
 .sfx-row { padding: 8px 0; border-bottom: 1px solid var(--border); } .sfx-row label { margin: 2px 0; } .sfx-row input[type=range] { padding: 0; }
+
+/* ---------- moderation + best sellers ---------- */
+.chip { display: inline-block; font-size: .72rem; font-weight: 800; padding: 2px 8px; border-radius: 99px; background: var(--card2); color: var(--muted); }
+.chip.ok { background: color-mix(in srgb, var(--good) 22%, transparent); color: var(--good); }
+.chip.warn { background: color-mix(in srgb, var(--warn) 25%, transparent); color: #b07a00; }
+.chip.bad { background: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--bad); }
+.report-btn { padding: 4px 8px; color: var(--muted); }
+.best-sellers { background: linear-gradient(160deg, color-mix(in srgb, var(--warn) 18%, var(--card)), var(--card)); }
+.rank-wrap { position: relative; } .rank-wrap .skin-card { height: 100%; }
+.rank { position: absolute; top: -8px; left: -6px; z-index: 1; font-size: 1.5rem; filter: drop-shadow(0 2px 0 #0004); }
+.rank:not(.r1):not(.r2):not(.r3) { font: 11px 'PixelFont', monospace; background: #1b1a2e; color: #fff; padding: 4px 6px; border-radius: 6px; }
+.market-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; } .market-head h2 { margin: 0; } .market-head select { width: auto; margin: 0; }
+.admin-tabs { max-width: 560px; } .admin-filter { margin-bottom: 12px; }
+.report-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.report-details { background: var(--bg2); padding: 8px 12px; border-radius: 10px; font-style: italic; }
+.report-target { display: flex; gap: 12px; align-items: center; margin: 8px 0 10px; } .report-target canvas { width: 64px; image-rendering: pixelated; background: var(--bg2); border-radius: 8px; }
+.admin-users td { vertical-align: top; } .admin-users td:last-child { white-space: nowrap; text-align: right; }
+.punish-kinds { display: grid; gap: 8px; margin-bottom: 10px; }
+.pk { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: center; padding: 10px 12px; border: 2px solid var(--border); border-radius: 12px; margin: 0; cursor: pointer; }
+.pk input[type=radio] { width: auto; margin: 0; grid-row: span 2; } .pk small { color: var(--muted); font-weight: 600; } .pk select { grid-column: 2; width: auto; }
+.pk:has(input:checked) { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.log-row { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.report-reasons { display: grid; gap: 4px; margin-bottom: 10px; }
+.banned-card { max-width: 480px; text-align: center; }

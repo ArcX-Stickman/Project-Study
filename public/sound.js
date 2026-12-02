@@ -74,8 +74,19 @@ const Sound = (() => {
   const api = {};
   for (const [k, f] of Object.entries(fx)) api[k] = (...a) => { if (!muted) try { f(...a); } catch {} };
   // Custom sound effects made in the Sprite Editor's sound designer: { wave, from, to, len, vol }.
+  // Uploaded clips (short WAVs stored on the server) are fetched once and cached.
+  const clips = new Map();
+  async function clip(src) {
+    if (!clips.has(src)) clips.set(src, fetch('/sfx/' + src).then((r) => r.arrayBuffer()).then((b) => ac().decodeAudioData(b)).catch(() => null));
+    return clips.get(src);
+  }
+  api.preload = (spec) => { if (spec?.wave === 'upload') clip(spec.src); };
   api.play = (spec) => {
     if (muted || !spec) return;
+    if (spec.wave === 'upload') {
+      clip(spec.src).then((buf) => { if (!buf) return; const c = ac(), s = c.createBufferSource(), g = c.createGain(); g.gain.value = spec.vol ?? 0.8; s.buffer = buf; s.connect(g).connect(c.destination); s.start(); });
+      return;
+    }
     try {
       if (spec.wave === 'noise') noise(0, spec.len, spec.vol * 0.2);
       else tone(spec.from, 0, spec.len, { type: spec.wave, vol: spec.vol * 0.25, slide: spec.to - spec.from });

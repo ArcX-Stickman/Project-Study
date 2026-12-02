@@ -219,10 +219,42 @@ const Editor = (() => {
     function redo() { const r = S.redo.pop(); if (!r) return; S.anim = r.anim; S.fi = r.fi; S.undo.push({ ...r, data: frame().slice() }); S.frames[r.anim][r.fi] = r.data; changed(true); }
   }
 
+  // Turn any audio file into a short mono WAV in the browser (trim the silence at the start, max 1.5 s).
+  async function toWav(file) {
+    if (file.size > 15 * 1024 * 1024) throw new Error('That file is too big (max 15 MB before trimming).');
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    let buf;
+    try { buf = await ctx.decodeAudioData(await file.arrayBuffer()); } catch { throw new Error("Couldn't read that audio file. Try mp3, wav or ogg."); } finally { ctx.close(); }
+    const ch = buf.getChannelData(0); let i0 = 0; while (i0 < ch.length && Math.abs(ch[i0]) < 0.02) i0++;
+    const start = i0 / buf.sampleRate, dur = Math.min(1.5, Math.max(0.05, buf.duration - start)), rate = 22050;
+    const off = new OfflineAudioContext(1, Math.ceil(dur * rate), rate);
+    const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start(0, start, dur);
+    const out = (await off.startRendering()).getChannelData(0);
+    const fade = Math.min(out.length, Math.floor(rate * 0.03)); for (let k = 0; k < fade; k++) out[out.length - 1 - k] *= k / fade;
+    const wav = new DataView(new ArrayBuffer(44 + out.length * 2));
+    const str = (o, t) => [...t].forEach((c, k) => wav.setUint8(o + k, c.charCodeAt(0)));
+    str(0, 'RIFF'); wav.setUint32(4, 36 + out.length * 2, true); str(8, 'WAVE'); str(12, 'fmt '); wav.setUint32(16, 16, true);
+    wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, rate, true); wav.setUint32(28, rate * 2, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
+    str(36, 'data'); wav.setUint32(40, out.length * 2, true);
+    for (let k = 0; k < out.length; k++) wav.setInt16(44 + k * 2, Math.max(-1, Math.min(1, out[k])) * 0x7fff, true);
+    return { blob: new Blob([wav.buffer], { type: 'audio/wav' }), secs: dur };
+  }
+  async function uploadClip(file) {
+    const { blob } = await toWav(file);
+    const r = await fetch('/api/sfx', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: blob });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Upload failed.');
+    return j.src;
+  }
+
   function drawSfx(app) {
     const box = app.querySelector('#sfxBox'); if (!S.sfx) { box.innerHTML = '<p class="muted small">Your fighter uses the default sounds.</p>'; return; }
-    box.innerHTML = SFX.map(([k, label]) => { const v = S.sfx[k]; return `<div class="sfx-row" data-s="${k}"><b>${label}</b>
-      <div class="row tight"><select data-p="wave">${['square', 'sawtooth', 'triangle', 'sine', 'noise'].map((w) => `<option ${w === v.wave ? 'selected' : ''}>${w}</option>`).join('')}</select><button class="btn btn-ghost btn-sm" data-play>▶</button><button class="btn btn-ghost btn-sm" data-rand>🎲</button></div>
+    box.innerHTML = '<p class="muted small">Use the synth, or 📁 upload your own clip (any audio file; we keep the first 1.5 s). Only upload sounds you made or have the right to use. Players can report sounds, and moderators remove ones that break the rules.</p>' + SFX.map(([k, label]) => { const v = S.sfx[k];
+      if (v.wave === 'upload') return `<div class="sfx-row" data-s="${k}"><b>${label}</b> <span class="tag">🎵 your clip</span>
+        <div class="row tight"><button class="btn btn-ghost btn-sm" data-play>▶</button><label class="btn btn-ghost btn-sm">📁 Replace<input type="file" accept="audio/*" data-up hidden></label><button class="btn btn-ghost btn-sm" data-synth>Use synth</button></div>
+        <label class="small">Volume <input type="range" data-p="vol" min="0.05" max="1" step="0.05" value="${v.vol}"></label></div>`;
+      return `<div class="sfx-row" data-s="${k}"><b>${label}</b>
+      <div class="row tight"><label class="btn btn-ghost btn-sm" title="Upload a sound">📁<input type="file" accept="audio/*" data-up hidden></label><select data-p="wave">${['square', 'sawtooth', 'triangle', 'sine', 'noise'].map((w) => `<option ${w === v.wave ? 'selected' : ''}>${w}</option>`).join('')}</select><button class="btn btn-ghost btn-sm" data-play>▶</button><button class="btn btn-ghost btn-sm" data-rand>🎲</button></div>
       <label class="small">Pitch start <input type="range" data-p="from" min="40" max="2000" value="${v.from}"></label>
       <label class="small">Pitch end <input type="range" data-p="to" min="40" max="2000" value="${v.to}"></label>
       <label class="small">Length <input type="range" data-p="len" min="0.03" max="0.8" step="0.01" value="${v.len}"></label></div>`; }).join('');
@@ -230,6 +262,13 @@ const Editor = (() => {
       const k = row.dataset.s;
       row.querySelectorAll('[data-p]').forEach((inp) => inp.oninput = () => { S.sfx[k][inp.dataset.p] = inp.dataset.p === 'wave' ? inp.value : Number(inp.value); saveWip(); });
       row.querySelector('[data-play]').onclick = () => Sound.play(S.sfx[k]);
+      row.querySelector('[data-up]').onchange = async (e) => {
+        const f = e.target.files[0]; if (!f) return;
+        const err = app.querySelector('#edErr'); err.textContent = 'Converting and uploading…';
+        try { const src = await uploadClip(f); S.sfx[k] = { wave: 'upload', src, vol: 0.8 }; err.textContent = ''; saveWip(); drawSfx(app); Sound.play(S.sfx[k]); }
+        catch (x) { Sound.wrong(); err.textContent = x.message; }
+      };
+      if (row.querySelector('[data-synth]')) { row.querySelector('[data-synth]').onclick = () => { S.sfx[k] = { ...SFX_DEFAULT[k] }; saveWip(); drawSfx(app); }; return; }
       row.querySelector('[data-rand]').onclick = () => {
         S.sfx[k] = { wave: ['square', 'sawtooth', 'triangle', 'noise'][Math.floor(Math.random() * 4)], from: 100 + Math.random() * 1500, to: 60 + Math.random() * 1500, len: 0.05 + Math.random() * 0.4, vol: 0.6 };
         drawSfx(app); Sound.play(S.sfx[k]); saveWip();
