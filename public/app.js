@@ -12,7 +12,7 @@
     else if (opts.body) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
     const r = await fetch('/api' + path, init);
     const j = await r.json().catch(() => ({}));
-    if (r.status === 401 && path !== '/login') { me = null; renderAuth(); throw new Error('Please log in.'); }
+    if (r.status === 401 && path !== '/login') { me = null; if (!isPublicPage()) renderAuth(); throw new Error('Please log in.'); }
     if (r.status === 403 && j.banned) { me = null; MP.disconnect(); renderBanned(j.error); throw new Error(j.error); }
     if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
     return j;
@@ -72,6 +72,9 @@
     $('#logout').onclick = async () => { await api('/logout', { body: {} }); me = null; MP.disconnect(); renderAuth(); };
   }
 
+  // Pages anyone can open without an account: the Parent Dashboard (emailed link) and the privacy policy.
+  const isPublicPage = () => /^#\/(parent\/|privacy)/.test(location.hash);
+
   // ---------- suspended / banned ----------
   function renderBanned(msg) {
     renderHud();
@@ -110,27 +113,39 @@
           <div class="tabs"><button type="button" class="tab active" data-mode="login">Log in</button><button type="button" class="tab" data-mode="signup">Sign up</button></div>
           <label>Username<input name="username" autocomplete="username" required minlength="3"></label>
           <label>Password<input name="password" type="password" autocomplete="current-password" required minlength="8"></label>
+          <div id="signupOnly" class="hidden">${Kids.dobFields()}</div>
           <div class="form-error" id="authErr"></div>
           <button class="btn btn-primary btn-lg" type="submit" id="authBtn">Log in</button>
+          <p class="muted small center-text"><a href="#/privacy">Privacy policy</a></p>
         </form>
       </div>`;
     let mode = 'login';
+    Kids.wireDob(); ['#dobM', '#dobY'].forEach((sel) => { $(sel).required = false; });
     app.querySelectorAll('.tab').forEach((t) => t.onclick = () => {
       Sound.click(); mode = t.dataset.mode;
       app.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
       $('#authBtn').textContent = mode === 'login' ? 'Log in' : 'Create account';
       $('[name=password]').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+      $('#signupOnly').classList.toggle('hidden', mode !== 'signup');
+      ['#dobM', '#dobY'].forEach((sel) => { $(sel).required = mode === 'signup'; });
     });
     $('#authForm').onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      try { await api('/' + mode, { body: { username: fd.get('username'), password: fd.get('password') } }); Sound.correct(); await boot(); }
+      const body = { username: fd.get('username'), password: fd.get('password') };
+      if (mode === 'signup') {
+        const x = Kids.signupExtras();
+        if (x.lockedChild) { Sound.wrong(); $('#authErr').textContent = 'Please ask a parent or guardian to help you sign up.'; return; }
+        Object.assign(body, x);
+      }
+      try { const r = await api('/' + mode, { body }); Sound.correct(); if (r.child) toast('👪 Account made! We emailed your parent so they can turn on more features.'); await boot(); }
       catch (err) { Sound.wrong(); const el = $('#authErr'); if (el) el.textContent = err.message; } // (a ban replaces the form with the suspension screen)
     };
   }
 
   // ---------- upload widget (used on home + course pages) ----------
   function uploadWidget(courses, fixedCourseId = null) {
+    if (me?.age_group === 'child' && !me.can?.ai) return `<div class="card upload-card locked-card"><h2>⬆️ Add class material</h2><p>🔒 Uploading class material sends it to an outside AI company, so it needs your parent's permission <b>and</b> an extra verification step. Until then you can study the built-in sample unit and ask a parent or teacher to set up units with you.</p><button class="btn btn-primary" id="sampleUnit">📘 Try the sample unit</button></div>`;
     const opts = courses.filter((c) => c.name !== 'Organizing…').map((c) => `<option value="${c.id}">${esc(c.emoji)} ${esc(c.name)}</option>`).join('');
     return `
       <div class="card upload-card">
@@ -154,6 +169,10 @@
   }
   function wireUpload() {
     const drop = $('#drop'), file = $('#file');
+    if (!drop) { // uploads are locked for this account: offer the sample unit instead
+      const b = $('#sampleUnit'); if (b) b.onclick = async () => { const r = await api('/sample-unit', { body: {} }); Sound.complete(); location.hash = `#/unit/${r.unitId}`; };
+      return;
+    }
     const show = () => { $('#dzText').innerHTML = file.files[0] ? `✅ <b>${esc(file.files[0].name)}</b>` : 'Drop a PDF here or <u>browse</u>'; };
     file.onchange = () => { Sound.select(); show(); };
     ['dragover', 'dragenter'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
@@ -216,6 +235,7 @@
     app.innerHTML = `
       <div class="page">
         <a href="#/" class="back">← Title</a>
+        ${Kids.banner(me)}
         <h1 class="greet">Hey ${esc(me.username)} 👋</h1>
         ${uploadWidget(courses)}
         <div class="section-head"><h2>Your classes</h2><button class="btn btn-ghost" id="newCourse">+ New class</button></div>
@@ -228,7 +248,7 @@
             </a>`).join('') : '<div class="empty">No classes yet — upload something above, or create a class like <b>AP Precalc</b>.</div>'}
         </div>
       </div>`;
-    wireUpload();
+    wireUpload(); Kids.wireBanner();
     $('#newCourse').onclick = () => {
       Sound.click();
       const m = modal(`<h2>New class</h2><label>Name<input id="cName" placeholder="AP Precalculus"></label><label>Emoji<input id="cEmoji" value="📘" maxlength="4"></label><div class="row"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="cSave">Create</button></div>`);
@@ -411,10 +431,23 @@
               .map(([v, l]) => `<option value="${v}" ${st.chosen === v ? 'selected' : ''}>${l}</option>`).join('')}
           </select>
         </div>
-        <p class="muted small">🔒 Keys are stored only on this server and are never sent to your browser or to other users. Only the first account on this server can change them.</p>`
+        <p class="muted small">🔒 Keys are stored only on this server and are never sent to your browser or to other users. Only the first account on this server can change them.</p>
+        <div class="card"><h2>👪 Site owner details (privacy & parents)</h2>
+          <p class="muted small">Shown in the privacy policy and in emails to parents. COPPA requires a real contact.</p>
+          <div class="row"><label class="grow">Your name / organization<input id="opName" value="${esc(st.operator.name)}"></label><label class="grow">Contact email<input id="opEmail" type="email" value="${esc(st.operator.email)}"></label><button class="btn btn-primary" id="opSave">Save</button></div>
+          <p class="muted small">Parent emails: ${st.smtp ? '✅ sent by email (SMTP_URL set)' : '⚠️ no email service set, so they appear in Admin → 📧 Outbox only. Set <code>SMTP_URL</code> in .env to really send them.'}</p></div>`
         : '<div class="card"><p>Only the person who runs this app (the first account created) can change AI settings.</p></div>'}
+        <div class="card"><h2>🗂️ Your data</h2><p class="muted">Download everything we store about you, or delete your account and all its data. <a href="#/privacy">Privacy policy</a></p>
+          <div class="row"><a class="btn btn-ghost" href="/api/me/export" download>⬇️ Download my data</a>${me.is_admin ? '' : '<button class="btn btn-ghost" id="delMe">🗑️ Delete my account</button>'}</div></div>
       </div>`;
+    if ($('#delMe')) $('#delMe').onclick = async () => {
+      if (me.age_group === 'child') { toast('Ask your parent to delete the account from their Parent Dashboard.', 'bad'); return; }
+      const pw = prompt('This permanently deletes your account and everything in it. Enter your password to confirm:');
+      if (!pw) return;
+      try { await api('/me/delete', { body: { password: pw } }); me = null; MP.disconnect(); toast('Your account was deleted.'); renderAuth(); } catch (e) { toast(e.message, 'bad'); }
+    };
     if (!st.canEdit) return;
+    $('#opSave').onclick = async () => { await api('/settings', { body: { operator_name: $('#opName').value, operator_email: $('#opEmail').value } }); Sound.select(); toast('Saved.'); };
     const save = async (which, inputSel, msgSel) => {
       const key = $(inputSel).value.trim(), msg = $(msgSel);
       if (!key) { msg.textContent = 'Paste a key first.'; Sound.wrong(); return; }
@@ -855,6 +888,10 @@
 
   // ---------- router ----------
   async function route() {
+    const h0 = location.hash.replace(/^#/, '');
+    // public pages: the Parent Dashboard (from the emailed link) and the privacy policy
+    if (h0.startsWith('/parent/')) { renderHud(); return Kids.parentDashboard(app, h0.split('/')[2]); }
+    if (h0.startsWith('/privacy')) { renderHud(); return Kids.privacyPage(app); }
     if (!me) return renderAuth();
     const h = location.hash.replace(/^#/, '') || '/';
     const parts = h.split('/').filter(Boolean);
@@ -888,8 +925,9 @@
   async function boot() {
     try {
       const r = await api('/me'); me = r.user; aiOn = r.ai; renderHud(); loadCatalog().catch(() => {}); MP.connect();
+      if (me.needsBirthday) Kids.askBirthday(() => route());
       if (r.notice) { const m = modal(`<h2>📣 Message from a moderator</h2><p>${esc(r.notice)}</p><div class="row"><button class="btn btn-primary" data-close>I understand</button></div>`); m.addEventListener('click', () => api('/notice/ack', { body: {} }).catch(() => {}), { once: true }); }
-    } catch { if (!me) return; me = null; }
+    } catch { if (!me && !isPublicPage()) return; me = null; }
     route();
   }
 

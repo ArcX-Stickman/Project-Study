@@ -12,7 +12,7 @@ const Admin = (() => {
       <div class="page admin">
         <a href="#/" class="back">← Title</a>
         <h1>🛡️ Admin</h1>
-        <div class="tabs admin-tabs">${[['reports', '⚑ Reports'], ['shop', '🛒 Shop'], ['players', '👥 Players'], ['log', '📜 Log']].map(([k, l]) => `<button class="tab ${tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+        <div class="tabs admin-tabs">${[['reports', '⚑ Reports'], ['shop', '🛒 Shop'], ['players', '👥 Players'], ['kids', '👪 Kids'], ['outbox', '📧 Outbox'], ['log', '📜 Log']].map(([k, l]) => `<button class="tab ${tab === k ? 'active' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
         <div id="adminBody"><p class="muted">Loading…</p></div>
       </div>`;
     app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { tab = b.dataset.tab; Sound.click(); render(app); });
@@ -21,6 +21,8 @@ const Admin = (() => {
     if (tab === 'shop') await shop(body, app);
     if (tab === 'players') await players(body, app);
     if (tab === 'log') await logView(body);
+    if (tab === 'kids') await kidsView(body, app);
+    if (tab === 'outbox') await outboxView(body);
   }
 
   // ---------- reports ----------
@@ -123,6 +125,31 @@ const Admin = (() => {
     const r = await A().api('/admin/log');
     const icon = { warning: '⚠️', suspend: '⏸️', ban: '⛔', unban: '✅', 'skin-ban': '🚫', 'skin-unlist': '📦', 'skin-delete': '🗑️' };
     body.innerHTML = r.log.length ? `<div class="card">${r.log.map((x) => `<div class="log-row"><span>${icon[x.kind] || '•'} <b>${esc(x.kind)}</b> ${esc(x.user)}${x.target ? ` · ${esc(x.target)}` : ''}</span><span class="muted small">${esc(x.reason)} · by ${esc(x.admin)} · ${when(x.created_at)}</span></div>`).join('')}</div>` : '<div class="empty">Nothing yet.</div>';
+  }
+
+  // ---------- under-13 accounts & consent ----------
+  async function kidsView(body, app) {
+    const r = await A().api('/admin/kids');
+    const label = { pending: 'waiting for parent', none: 'waiting for parent', email: 'parent said yes (email)', verified: 'parent verified', revoked: 'parent turned off' };
+    body.innerHTML = `<p class="muted">Under-13 accounts. Email consent unlocks site-only features. "Verify" unlocks AI and public publishing, but <b>only press it after a real verification method</b> (for example a video call with the parent, or checking an ID and then deleting the copy). Unapproved accounts are deleted after 14 days.</p>
+      <div class="table-wrap"><table class="vtable"><thead><tr><th>Account</th><th>Consent</th><th>Allowed</th><th></th></tr></thead><tbody>
+      ${r.kids.map((k) => { const p = JSON.parse(k.perms || '{}'); return `<tr><td><b>${esc(k.username)}</b><br><small class="muted">${esc(k.alias)} · born ${esc(k.birth_ym)}</small></td>
+        <td><span class="chip ${k.consent === 'verified' ? 'ok' : ['email'].includes(k.consent) ? 'warn' : 'bad'}">${label[k.consent] || esc(k.consent)}</span></td>
+        <td><small>${Object.entries(p).filter(([, v]) => v).map(([n]) => esc(n)).join(', ') || '—'}</small></td>
+        <td>${k.consent === 'email' ? `<button class="btn btn-ghost btn-sm" data-verify="${k.id}">Verify parent…</button>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">No under-13 accounts.</td></tr>'}
+      </tbody></table></div>
+      <h3>Consent history</h3><div class="card">${r.log.map((x) => `<div class="log-row"><span><b>${esc(x.action)}</b> ${esc(x.username)}</span><span class="muted small">${esc(x.detail || '')} · ${esc(x.created_at)}</span></div>`).join('') || '<p class="muted">Nothing yet.</p>'}</div>`;
+    body.querySelectorAll('[data-verify]').forEach((b) => b.onclick = async () => {
+      const method = prompt('How did you verify this is really the parent? (e.g. "Video call with mom on 12/3, saw ID, didn\'t keep a copy")');
+      if (!method) return;
+      try { await A().api(`/admin/kids/${b.dataset.verify}/verify`, { body: { method } }); A().toast('Parent marked as verified.'); render(app); } catch (e) { A().toast(e.message, 'bad'); }
+    });
+  }
+
+  async function outboxView(body) {
+    const r = await A().api('/admin/outbox');
+    body.innerHTML = `<p class="muted">${r.smtp ? 'Emails are being sent through your SMTP service.' : '⚠️ No email service is set up (<code>SMTP_URL</code>), so emails are only saved here. Copy the parent link from an email to test the Parent Dashboard.'}</p>
+      ${r.mails.map((m) => `<details class="card"><summary><b>${esc(m.subject)}</b> → ${esc(m.to_addr)} <small class="muted">${esc(m.created_at)} · ${m.sent ? 'sent' : 'not sent'}</small></summary><pre class="mail">${esc(m.body)}</pre></details>`).join('') || '<div class="empty">No emails yet.</div>'}`;
   }
 
   return { render };

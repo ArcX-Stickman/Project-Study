@@ -99,6 +99,7 @@ const MP = (() => {
     app.innerHTML = `
       <div class="page mp">
         <a href="#/" class="back">← Title</a>
+        ${Kids.banner(user)}
         <div class="mp-head">
           <div><h1>⚔️ Multiplayer</h1><p class="muted">Fight 1v1 while you study. Correct answers charge your Ki for energy blasts and supers. Wins earn 🪙 10.</p></div>
           <a class="mp-me" href="#/locker"><canvas id="meFighter"></canvas><div><b>${esc(eq.name)}</b><small>🪙 ${fs.tokens} · ${user.fights_won || 0} wins</small><small class="link">Fighter Locker →</small></div></a>
@@ -121,6 +122,10 @@ const MP = (() => {
         <details class="card controls-help"><summary><b>🎮 Controls</b></summary>${controlsHelp()}</details>
       </div>`;
     Fighter.preview($('#meFighter'), eq.data, { w: 48, h: 56 });
+    Kids.wireBanner();
+    const kidLock = (feature, msg) => user.age_group === 'child' && !user.can?.[feature] ? msg : null;
+    const mpLock = kidLock('multiplayer', '🔒 Playing with other people needs a parent\'s OK. You can still fight the CPU!');
+    if (mpLock) { $('#createRoom').disabled = true; $('#joinRoom').disabled = true; $('#codeIn').disabled = true; $('#createRoom').insertAdjacentHTML('afterend', `<p class="muted small">${mpLock}</p>`); }
     $('#createRoom').onclick = () => { Sound.click(); send({ t: 'create', unitId: $('#unitSel').value || null }); };
     $('#joinRoom').onclick = () => { const c = $('#codeIn').value.trim(); if (c.length < 6) return A().toast('Codes are 6 letters.', 'bad'); Sound.click(); send({ t: 'join', code: c }); };
     $('#codeIn').onkeydown = (e) => { if (e.key === 'Enter') $('#joinRoom').click(); };
@@ -142,6 +147,8 @@ const MP = (() => {
 
   async function loadFriends() {
     const box = $('#friendsBox'); if (!box) return;
+    const u = A().me();
+    if (u?.age_group === 'child' && !u.can?.friends) { box.innerHTML = '<p class="muted">🔒 Friends need a parent\'s OK. Your parent can turn this on from their Parent Dashboard.</p>'; return; }
     const f = await A().api('/friends');
     box.innerHTML = `
       <div class="row"><input class="grow" id="friendName" placeholder="Add by username" maxlength="24"><button class="btn btn-ghost" id="addFriend">Add</button></div>
@@ -364,6 +371,12 @@ const MP = (() => {
       </div>`;
     app.querySelectorAll('canvas[data-fs]').forEach((c) => { const k = all.find((s) => s.id === c.dataset.fs); if (k) Fighter.preview(c, k.data, { w: 56, h: 64 }); });
     Fighter.preview($('#studioCv'), () => studio, { w: 64, h: 64 });
+    const kid = A().me()?.age_group === 'child' ? A().me() : null;
+    if (kid && !kid.can?.create_skins) {
+      $('#sCreate').disabled = true; $('#sErr').textContent = '🔒 Making skins needs a parent\'s OK.';
+      const ed = app.querySelector('.pro-card .btn'); if (ed) { ed.classList.add('disabled'); ed.removeAttribute('href'); ed.textContent = '🔒 Needs a parent\'s OK'; }
+    }
+    if (kid && !kid.can?.publish_skins) app.querySelectorAll('[data-pub]').forEach((b) => { b.disabled = true; b.title = 'Publishing needs a verified parent permission'; });
     const sync = () => {
       studio.hair = $('#sHair').value; studio.outfit = $('#sOutfit').value;
       app.querySelectorAll('[data-c]').forEach((i) => { studio.colors[i.dataset.c] = i.value; });

@@ -10,6 +10,7 @@ import { SKINS } from './lib/catalog.js';
 import { PRESETS, FEES, PRICE_MIN, PRICE_MAX, ROYALTY, cleanSkin, ownsSkin, skinById, DAILY_PVP_TOKEN_CAP } from './lib/fskins.js';
 import { attachRooms, isOnline, kickUser } from './lib/rooms.js';
 import { registerModeration, activeBan, banMessage } from './lib/moderation.js';
+import { registerKids, can, lockedMessage, kidInfo, ageFrom, groupFor, validEmail } from './lib/kids.js';
 import { aiEnabled, provider, modelLabel, testKey, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
 import { buildImportPrompt } from './lib/importPrompt.js';
 import { normalizePlan, extractJson } from './lib/normalize.js';
@@ -72,21 +73,36 @@ function auth(req, res, next) {
   next();
 }
 
-const publicUser = (u) => ({ id: u.id, username: u.username, xp: u.xp, streak: u.streak, last_day: u.last_day, gems: u.gems, owned: JSON.parse(u.owned || '[]'), is_admin: !!u.is_admin, tokens: u.tokens, fskin: u.fskin, fights_won: u.fights_won });
+const publicUser = (u) => ({ id: u.id, username: u.username, xp: u.xp, streak: u.streak, last_day: u.last_day, gems: u.gems, owned: JSON.parse(u.owned || '[]'), is_admin: !!u.is_admin, tokens: u.tokens, fskin: u.fskin, fights_won: u.fights_won, ...kidInfo(u) });
 const getUser = (id) => db.prepare('SELECT * FROM users WHERE id=?').get(id);
 const addGems = (id, n) => { if (n) db.prepare('UPDATE users SET gems=MAX(0, gems+?) WHERE id=?').run(n, id); };
+/** Under-13 accounts need a parent's OK for some features (see lib/kids.js). */
+const gate = (feature) => (req, res, next) => {
+  const u = getUser(req.userId);
+  if (can(u, feature)) return next();
+  res.status(403).json({ error: lockedMessage(u, feature), gate: feature });
+};
+registerKids(app, {
+  auth, getUser, publicUser: (u) => publicUser(u),
+  hashPw: (pw, u) => crypto.timingSafeEqual(Buffer.from(hash(pw, u.salt), 'hex'), Buffer.from(u.pass_hash, 'hex')),
+});
 const trialsPassed = (id) => db.prepare("SELECT COUNT(*) n FROM trial_results WHERE user_id=? AND kind='mastery' AND best>0").get(id).n;
 
-app.post('/api/signup', (req, res) => {
-  const { username, password } = req.body || {};
+app.post('/api/signup', async (req, res) => {
+  const { username, password, birth_ym, parent_email } = req.body || {};
   if (!/^[a-zA-Z0-9_.-]{3,24}$/.test(username || '')) return res.status(400).json({ error: 'Username: 3–24 letters, numbers, _ . -' });
+  const age = ageFrom(birth_ym);
+  if (age == null || age < 3) return res.status(400).json({ error: 'Pick your birth month and year.' });
+  if (groupFor(age) === 'child' && !validEmail(parent_email)) return res.status(400).json({ error: "Enter your parent or guardian's email address.", needParent: true });
   if (typeof password !== 'string' || password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
   if (db.prepare('SELECT 1 FROM users WHERE username=?').get(username)) return res.status(409).json({ error: 'That username is taken.' });
   const salt = crypto.randomBytes(16).toString('hex');
   const first = !db.prepare('SELECT 1 FROM users WHERE is_admin=1').get();
-  const { lastInsertRowid } = db.prepare('INSERT INTO users (username, pass_hash, salt, is_admin) VALUES (?, ?, ?, ?)').run(username, hash(password, salt), salt, first ? 1 : 0);
+  const { lastInsertRowid } = db.prepare("INSERT INTO users (username, pass_hash, salt, is_admin, created_at) VALUES (?, ?, ?, ?, datetime('now'))").run(username, hash(password, salt), salt, first ? 1 : 0);
+  try { await app.setAge(Number(lastInsertRowid), birth_ym, parent_email, req); }
+  catch (e) { db.prepare('DELETE FROM users WHERE id=?').run(lastInsertRowid); return res.status(400).json({ error: e.message }); }
   startSession(res, Number(lastInsertRowid));
-  res.json({ ok: true });
+  res.json({ ok: true, child: groupFor(age) === 'child' });
 });
 
 app.post('/api/login', (req, res) => {
@@ -144,6 +160,7 @@ app.get('/api/settings', auth, async (req, res) => {
     gemini: mask(c.geminiKey), anthropic: mask(c.anthropicKey),
     fromEnv: { gemini: !getSetting('gemini_key') && !!process.env.GEMINI_API_KEY, anthropic: !getSetting('anthropic_key') && !!process.env.ANTHROPIC_API_KEY },
     model: await modelLabel().catch((e) => `error: ${e.message}`),
+    operator: { name: getSetting('operator_name') || '', email: getSetting('operator_email') || '' }, smtp: !!process.env.SMTP_URL,
     canEdit: !!getUser(req.userId)?.is_admin,
   });
 });
@@ -166,6 +183,8 @@ app.post('/api/settings', auth, admin, (req, res) => {
   if (anthropicKey) setSetting('anthropic_key', String(anthropicKey).trim().slice(0, 300));
   if (clear === 'gemini') setSetting('gemini_key', null);
   if (clear === 'anthropic') setSetting('anthropic_key', null);
+  if (req.body?.operator_name !== undefined) setSetting('operator_name', String(req.body.operator_name).trim().slice(0, 80) || null);
+  if (req.body?.operator_email !== undefined) setSetting('operator_email', String(req.body.operator_email).trim().slice(0, 120) || null);
   res.json({ ok: true, provider: provider() || 'none' });
 });
 
@@ -209,7 +228,7 @@ const skinRow = (r, userId) => ({
 
 app.get('/api/fskins', auth, (req, res) => {
   const u = getUser(req.userId);
-  const rows = db.prepare(`SELECT s.*, u.username AS creator,
+  const rows = db.prepare(`SELECT s.*, CASE WHEN u.age_group='child' THEN u.alias ELSE u.username END AS creator,
       EXISTS(SELECT 1 FROM owned_fskins o WHERE o.user_id=? AND o.skin_id=s.id) AS owned
     FROM fighter_skins s JOIN users u ON u.id=s.creator_id
     WHERE s.banned=0 AND (s.published=1 OR s.creator_id=?) ORDER BY s.published, s.sales DESC, s.id DESC LIMIT 400`).all(req.userId, req.userId).map((r) => skinRow(r, req.userId));
@@ -221,7 +240,7 @@ app.get('/api/fskins', auth, (req, res) => {
 
 function createFee(kind, data) { return FEES[kind] + (data.sfx ? FEES.sfx : 0); }
 
-app.post('/api/fskins', auth, (req, res) => {
+app.post('/api/fskins', auth, gate('create_skins'), (req, res) => {
   const kind = req.body?.kind === 'pixel' ? 'pixel' : 'basic';
   let data;
   try { data = cleanSkin(req.body?.data, kind); } catch (e) { return res.status(400).json({ error: e.message }); }
@@ -236,7 +255,7 @@ app.post('/api/fskins', auth, (req, res) => {
 });
 
 // Drafts can be edited freely until they're published. Adding sound effects later costs the sound fee.
-app.put('/api/fskins/:id', auth, (req, res) => {
+app.put('/api/fskins/:id', auth, gate('create_skins'), (req, res) => {
   const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=?').get(Number(m[1]));
   if (!row || row.creator_id !== req.userId) return res.status(404).json({ error: 'Not your skin.' });
   if (row.published) return res.status(400).json({ error: 'Published skins are locked and can\'t be edited.' });
@@ -251,7 +270,7 @@ app.put('/api/fskins/:id', auth, (req, res) => {
   res.json({ ok: true, fee: extra, user: publicUser(getUser(req.userId)) });
 });
 
-app.post('/api/fskins/:id/publish', auth, (req, res) => {
+app.post('/api/fskins/:id/publish', auth, gate('publish_skins'), (req, res) => {
   const m = /^u(\d+)$/.exec(req.params.id), row = m && db.prepare('SELECT * FROM fighter_skins WHERE id=?').get(Number(m[1]));
   if (!row || row.creator_id !== req.userId) return res.status(404).json({ error: 'Not your skin.' });
   if (row.published) return res.status(400).json({ error: 'Already published.' });
@@ -308,7 +327,7 @@ app.get('/api/friends', auth, (req, res) => {
   res.json({ friends, incoming, outgoing });
 });
 
-app.post('/api/friends/request', auth, (req, res) => {
+app.post('/api/friends/request', auth, gate('friends'), (req, res) => {
   const other = db.prepare('SELECT id, username FROM users WHERE username=?').get(String(req.body?.username || '').trim());
   if (!other) return res.status(404).json({ error: 'No player with that username.' });
   if (other.id === req.userId) return res.status(400).json({ error: 'That\'s you!' });
@@ -322,7 +341,7 @@ app.post('/api/friends/request', auth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/friends/respond', auth, (req, res) => {
+app.post('/api/friends/respond', auth, gate('friends'), (req, res) => {
   const from = Number(req.body?.id);
   if (req.body?.accept) db.prepare("UPDATE friends SET status='accepted' WHERE from_id=? AND to_id=?").run(from, req.userId);
   else db.prepare('DELETE FROM friends WHERE from_id=? AND to_id=?').run(from, req.userId);
@@ -341,7 +360,7 @@ app.get('/api/my-units', auth, (req, res) => {
     WHERE u.user_id=? AND u.status='ready' ORDER BY u.created_at DESC`).all(req.userId) });
 });
 
-registerModeration(app, { auth, getUser, kickUser });
+registerModeration(app, { auth, getUser, kickUser, gate });
 
 // ---------- courses & units ----------
 const COLORS = ['#6c5ce7', '#00b894', '#e17055', '#0984e3', '#fdcb6e', '#e84393', '#00cec9', '#d63031'];
@@ -424,7 +443,7 @@ const upload = multer({
   fileFilter: (req, file, cb) => cb(null, /pdf|text\/plain/.test(file.mimetype)),
 });
 
-app.post('/api/upload', auth, aiBudget, upload.single('file'), (req, res) => {
+app.post('/api/upload', auth, gate('ai'), aiBudget, upload.single('file'), (req, res) => {
   const text = String(req.body?.text || '').slice(0, 200_000);
   if (!req.file && !text.trim() && aiEnabled()) return res.status(400).json({ error: 'Upload a PDF or paste your notes.' });
   if (req.file && req.file.mimetype === 'application/pdf') {
@@ -515,6 +534,17 @@ app.get('/api/units/:id/status', auth, (req, res) => {
   res.json(u);
 });
 
+// ---------- sample unit (no AI involved, so anyone can use it, including cabined under-13 accounts) ----------
+app.post('/api/sample-unit', auth, (req, res) => {
+  const plan = structuredClone(demoUnit);
+  const existing = db.prepare('SELECT id FROM courses WHERE user_id=? AND name=?').get(req.userId, plan.course_suggestion);
+  const n = db.prepare('SELECT COUNT(*) n FROM courses WHERE user_id=?').get(req.userId).n;
+  const courseId = existing?.id || Number(db.prepare('INSERT INTO courses (user_id, name, emoji, color) VALUES (?, ?, ?, ?)').run(req.userId, plan.course_suggestion, plan.course_emoji, COLORS[n % COLORS.length]).lastInsertRowid);
+  const unitId = Number(db.prepare("INSERT INTO units (course_id, user_id, title, status, source_name, subject, summary, data) VALUES (?, ?, ?, 'ready', 'Sample', ?, ?, ?)")
+    .run(courseId, req.userId, plan.unit_title, plan.subject, plan.summary, JSON.stringify(plan)).lastInsertRowid);
+  res.json({ unitId });
+});
+
 // ---------- free path: import a unit made by any chatbot ----------
 app.get('/api/import-prompt', auth, (req, res) => {
   const courseId = Number(req.query.courseId) || null;
@@ -522,7 +552,7 @@ app.get('/api/import-prompt', auth, (req, res) => {
   res.json({ prompt: buildImportPrompt({ courseName: course?.name, unitTitle: String(req.query.unitTitle || '').slice(0, 100) }) });
 });
 
-app.post('/api/import', auth, (req, res) => {
+app.post('/api/import', auth, gate('ai'), (req, res) => {
   let plan;
   try {
     plan = UnitPlan.parse(normalizePlan(extractJson(String(req.body?.json || '').slice(0, 2_000_000))));
@@ -580,7 +610,7 @@ app.post('/api/answer', auth, async (req, res) => {
     const ans = String(answer || '').slice(0, 2000);
     const quick = quickCheck(q, ans);
     if (quick === true) correct = true;
-    else if (!aiEnabled()) { correct = false; grade = demoGrade(q, ans); }
+    else if (!aiEnabled() || !can(getUser(req.userId), 'ai')) { correct = false; grade = demoGrade(q, ans); }
     else {
       // Budget check inline so instant local checks never count against the limit.
       if (!consumeAiCall(req.userId)) return res.status(429).json(LIMIT_MSG);
@@ -599,7 +629,7 @@ app.post('/api/answer', auth, async (req, res) => {
   res.json({ correct, xp, gems, user, grade, partial: grade?.verdict === 'partially_correct' });
 });
 
-app.post('/api/similar', auth, aiBudget, async (req, res) => {
+app.post('/api/similar', auth, gate('ai'), aiBudget, async (req, res) => {
   const { lessonIdx, qIdx, answer, question: provided } = req.body || {};
   const unit = loadUnit(req);
   if (!unit?.data) return res.status(404).json({ error: 'Unit not found' });
@@ -613,7 +643,7 @@ app.post('/api/similar', auth, aiBudget, async (req, res) => {
   } catch (e) { aiError(res, e); }
 });
 
-app.post('/api/tutor', auth, aiBudget, async (req, res) => {
+app.post('/api/tutor', auth, gate('ai'), aiBudget, async (req, res) => {
   const { lessonIdx, message, questionText } = req.body || {};
   const unit = loadUnit(req);
   const lesson = unit?.data?.lessons?.[Number(lessonIdx)];
