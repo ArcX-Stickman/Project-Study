@@ -66,6 +66,10 @@ Things to know about the free tier:
 - **Google may use free-tier data to improve its products.** Don't upload anything personal.
 - **The free model makes more mistakes.** Double-check answer keys that look wrong.
 
+## Put it online for free
+
+See **[DEPLOY.md](DEPLOY.md)**: Render (free web service) + Neon (free Postgres that keeps your data safe across restarts).
+
 ## Run it in GitHub Codespaces (no install needed)
 
 1. On the repo page, click **Code → Codespaces → Create codespace on main**. It installs everything automatically (Node 22 is pinned in `.devcontainer/`).

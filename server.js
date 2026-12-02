@@ -23,6 +23,7 @@ const PORT = Number(process.env.PORT || 3000);
 const AI_CALLS_PER_HOUR = Number(process.env.AI_CALLS_PER_HOUR || 80);
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1); // behind Render's HTTPS proxy
 app.use(express.json({ limit: '2mb' })); // (pixel skins are ~60 KB)
 app.use(cookieParser());
 
