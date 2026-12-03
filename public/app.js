@@ -109,6 +109,7 @@
           <div class="title-by">by: Arjun Chodapaneedi</div>
           <p>Upload your class material. Claude turns it into a game-like practice unit that actually explains what you got wrong.</p>
         </div>
+        <div id="storageWarn"></div>
         <form class="card auth-card" id="authForm">
           <div class="tabs"><button type="button" class="tab active" data-mode="login">Log in</button><button type="button" class="tab" data-mode="signup">Sign up</button></div>
           <label>Username<input name="username" autocomplete="username" required minlength="3"></label>
@@ -119,6 +120,13 @@
           <p class="muted small center-text"><a href="#/privacy">Privacy policy</a></p>
         </form>
       </div>`;
+    // Warn loudly if this server can't keep accounts (e.g. Render without a database).
+    fetch('/api/storage').then((r) => r.json()).then((st) => {
+      const box = $('#storageWarn'); if (!box || st.ok) return;
+      box.innerHTML = `<div class="card fb bad"><b>⚠️ This site isn't saving accounts right now.</b><br>${st.mode === 'not-saved'
+        ? 'No database is connected, so every account is deleted when the server restarts. <b>Site owner:</b> add <code>DATABASE_URL</code> (your Neon connection string) in Render → Environment.'
+        : 'Saving to the database is failing. <b>Site owner:</b> check the Render logs and the <code>DATABASE_URL</code> value.'}</div>`;
+    }).catch(() => {});
     let mode = 'login';
     Kids.wireDob(); ['#dobM', '#dobY'].forEach((sel) => { $(sel).required = false; });
     app.querySelectorAll('.tab').forEach((t) => t.onclick = () => {
@@ -423,6 +431,8 @@
       <div class="page narrow">
         <a href="#/" class="back">← Home</a>
         <h1>⚙️ Settings</h1>
+        ${st.storage ? `<div class="card ai-status ${st.storage.mode === 'not-saved' || st.storage.lastError ? 'off' : 'on'}"><div class="ai-dot"></div><div><b>💾 Data saving: ${{ postgres: 'saved to your database (Neon)', 'local-disk': 'saved on this computer\'s disk', 'not-saved': '⚠️ NOT SAVED: accounts are deleted on every restart' }[st.storage.mode]}</b><br>
+          <span class="muted small">${st.storage.mode === 'postgres' ? `Last saved: ${st.storage.lastSavedAt ? new Date(st.storage.lastSavedAt).toLocaleString() : 'not yet (saves within 5 s of a change)'}${st.storage.lastError ? ` · <b class="req">Error: ${esc(st.storage.lastError)}</b>` : ''}` : st.storage.mode === 'not-saved' ? 'Add DATABASE_URL (your Neon connection string) in Render → Environment, then sign up again.' : 'Fine for Codespaces or your own computer.'}</span></div></div>` : ''}
         <div class="card ai-status ${on ? 'on' : 'off'}">
           <div class="ai-dot"></div>
           <div><b>${on ? 'AI is on' : 'AI is off'}</b><br><span class="muted small">${on ? esc(st.model || '') : 'Uploads make a sample unit. You can still build real units for free with the chatbot import on the home page.'}</span></div>

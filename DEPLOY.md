@@ -1,7 +1,7 @@
 # Deploy Project Study for free: Render (app) + Neon (saved data)
 
 Render's free web service runs the app; its disk is wiped on every restart, so the app saves a copy of
-its data to a free Neon Postgres database every 15 seconds (and on shutdown) and restores it on startup.
+its data to a free Neon Postgres database every 5 seconds (and on shutdown) and restores it on startup.
 Set `DATABASE_URL` and this happens automatically (see `lib/persist.js`).
 
 ## 1. Neon (database)
@@ -14,7 +14,7 @@ Set `DATABASE_URL` and this happens automatically (see `lib/persist.js`).
 2. Settings:
    - **Runtime:** Node · **Branch:** main · **Root directory:** (blank)
    - **Build command:** `npm ci`
-   - **Start command:** `npm start`
+   - **Start command:** `node start.js`  ← not `npm start`: npm doesn't pass Render's shutdown signal on, so the final save would be skipped
    - **Instance type:** Free
 3. **Environment variables** (Advanced → Add environment variable):
    - `DATABASE_URL` = your Neon connection string
@@ -32,5 +32,12 @@ Set `DATABASE_URL` and this happens automatically (see `lib/persist.js`).
 
 ## Limits of the free plans
 - Render free services **sleep after ~15 minutes** without visitors; the first visit after that takes ~1 minute.
-- If the server crashes hard (not a normal restart), up to ~15 seconds of changes can be lost.
+- If the server crashes hard (not a normal restart), up to ~5 seconds of changes can be lost.
 - This setup is for **one** server instance. If you ever upgrade to several instances, move to a real Postgres data layer.
+
+## Accounts keep disappearing?
+- Open the site's login page: a red **"This site isn't saving accounts"** box means `DATABASE_URL` is missing or broken.
+- Logged in as the owner: ⚙️ Settings shows **💾 Data saving** with the last save time and any error.
+- Render → **Logs** should show `💾 Postgres connected` or `💾 Restored data from Postgres` after every start.
+  `DATA IS NOT BEING SAVED` means `DATABASE_URL` isn't set; `Could not load saved data` means the value is wrong.
+- Render → Settings → **Start Command** must be `node start.js`.

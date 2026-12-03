@@ -10,6 +10,7 @@ import { SKINS } from './lib/catalog.js';
 import { PRESETS, FEES, PRICE_MIN, PRICE_MAX, ROYALTY, cleanSkin, ownsSkin, skinById, DAILY_PVP_TOKEN_CAP } from './lib/fskins.js';
 import { attachRooms, isOnline, kickUser } from './lib/rooms.js';
 import { registerModeration, activeBan, banMessage } from './lib/moderation.js';
+import { status as storageStatus } from './lib/persist.js';
 import { registerKids, can, lockedMessage, kidInfo, ageFrom, groupFor, validEmail } from './lib/kids.js';
 import { aiEnabled, provider, modelLabel, testKey, generateUnit, gradeAnswer, similarQuestion, tutor } from './lib/ai.js';
 import { buildImportPrompt } from './lib/importPrompt.js';
@@ -89,6 +90,9 @@ registerKids(app, {
 });
 const trialsPassed = (id) => db.prepare("SELECT COUNT(*) n FROM trial_results WHERE user_id=? AND kind='mastery' AND best>0").get(id).n;
 
+// Is this server keeping data? (public, so the login screen can warn the site owner; contains no secrets)
+app.get('/api/storage', (req, res) => res.json({ mode: storageStatus.mode, ok: storageStatus.mode !== 'not-saved' && !storageStatus.lastError, lastSavedAt: storageStatus.lastSavedAt, error: storageStatus.lastError ? 'Saving to the database is failing.' : null }));
+
 app.post('/api/signup', async (req, res) => {
   const { username, password, birth_ym, parent_email } = req.body || {};
   if (!/^[a-zA-Z0-9_.-]{3,24}$/.test(username || '')) return res.status(400).json({ error: 'Username: 3–24 letters, numbers, _ . -' });
@@ -162,6 +166,7 @@ app.get('/api/settings', auth, async (req, res) => {
     fromEnv: { gemini: !getSetting('gemini_key') && !!process.env.GEMINI_API_KEY, anthropic: !getSetting('anthropic_key') && !!process.env.ANTHROPIC_API_KEY },
     model: await modelLabel().catch((e) => `error: ${e.message}`),
     operator: { name: getSetting('operator_name') || '', email: getSetting('operator_email') || '' }, smtp: !!process.env.SMTP_URL,
+    storage: { ...storageStatus },
     canEdit: !!getUser(req.userId)?.is_admin,
   });
 });
